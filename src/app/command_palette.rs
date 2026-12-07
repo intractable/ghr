@@ -697,10 +697,10 @@ pub(super) fn command_palette_commands(
             palette_key(KeyCode::Char('m')),
         ),
         palette_command(
-            "End Review Range",
+            "End Review Range or Edit Inline Comment",
             "e",
             "Diff",
-            "End the current review range",
+            "End the review range being marked, or edit the focused inline comment on screen",
             palette_key(KeyCode::Char('e')),
         ),
         palette_command(

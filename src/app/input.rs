@@ -757,11 +757,13 @@ pub(super) fn handle_key_in_area_mut(
             KeyCode::Char('G') if app.details_mode == DetailsMode::Diff => {
                 app.scroll_diff_details_to_bottom(area)
             }
-            KeyCode::Char('e') if app.details_mode == DetailsMode::Diff => app.end_diff_mark(),
+            KeyCode::Char('e') if app.details_mode == DetailsMode::Diff => {
+                app.edit_comment_or_end_diff_mark(area)
+            }
             KeyCode::Char('x')
                 if app.details_mode == DetailsMode::Diff && key.modifiers.is_empty() =>
             {
-                app.start_delete_selected_review_comment()
+                app.start_delete_selected_review_comment(area)
             }
             KeyCode::Enter
                 if app.details_mode == DetailsMode::Conversation

@@ -1494,6 +1494,14 @@ pub(super) fn footer_focus_primary_shortcuts(app: &AppState) -> Vec<Span<'static
                 push_footer_pair(&mut spans, "tab", "files", Color::Cyan);
                 push_footer_pair(&mut spans, "V", "commits", Color::LightMagenta);
                 push_footer_pair(&mut spans, "n/p", "comment", Color::LightBlue);
+                if app.diff_mark_in_progress() {
+                    push_footer_pair(&mut spans, "e", "end range", Color::LightBlue);
+                } else if app
+                    .current_selected_comment()
+                    .is_some_and(|comment| comment.review.is_some() && comment.can_edit())
+                {
+                    push_footer_pair(&mut spans, "e", "edit", Color::LightBlue);
+                }
                 push_footer_pair(&mut spans, "h/l", "page", Color::Cyan);
                 push_footer_pair(&mut spans, "i", "comments", Color::Yellow);
                 push_footer_pair(&mut spans, "c", "inline", Color::LightBlue);

@@ -4824,7 +4824,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("V", "select a commit or the entire PR diff"),
         help_key_line("[ / ]", "jump previous / next diff file"),
         help_key_line("m in diff", "begin a review range"),
-        help_key_line("e in diff", "end the review range"),
+        help_key_line(
+            "e in diff",
+            "edit the focused inline comment on screen, or end the range being marked",
+        ),
         help_key_line(
             "x in diff",
             "delete the focused inline comment, pending or posted, after confirming",

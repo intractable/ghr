@@ -270,7 +270,7 @@ impl AppState {
         self.status = format!("comment target: {}", review_comment_target_label(next));
     }
 
-    pub(super) fn start_delete_selected_review_comment(&mut self) {
+    pub(super) fn start_delete_selected_review_comment(&mut self, area: Option<Rect>) {
         let Some(item) = self.current_item().cloned() else {
             self.status = "nothing selected".to_string();
             return;
@@ -283,7 +283,11 @@ impl AppState {
             self.status = "comment delete already running".to_string();
             return;
         }
-        let Some(comment) = self.current_selected_comment().cloned() else {
+        let Some(comment) = self
+            .current_selected_comment()
+            .filter(|_| self.selected_diff_comment_is_visible(area))
+            .cloned()
+        else {
             self.status = "no comment selected; press n / p to focus an inline comment".to_string();
             return;
         };

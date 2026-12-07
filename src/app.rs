@@ -7868,6 +7868,27 @@ impl AppState {
         self.update_diff_mark_status(&item_id);
     }
 
+    fn diff_mark_in_progress(&self) -> bool {
+        self.current_item()
+            .and_then(|item| self.diff_mark.get(&item.id))
+            .is_some_and(|mark| mark.is_pending())
+    }
+
+    /// `e` in the diff: a range being marked takes precedence, then the focused inline comment on
+    /// screen. Otherwise it ends a range, which reports that none was begun.
+    fn edit_comment_or_end_diff_mark(&mut self, area: Option<Rect>) {
+        if !self.diff_mark_in_progress()
+            && self.selected_diff_comment_is_visible(area)
+            && self
+                .current_selected_comment()
+                .is_some_and(|comment| comment.review.is_some())
+        {
+            self.start_edit_selected_comment_dialog();
+        } else {
+            self.end_diff_mark();
+        }
+    }
+
     fn end_diff_mark(&mut self) {
         let Some((item_id, targets)) = self.diff_review_context("nothing to mark") else {
             return;
@@ -9029,6 +9050,22 @@ impl AppState {
         let Some(area) = area else {
             return self.current_selected_comment().is_some();
         };
+        self.selected_comment_region_is_visible(area)
+    }
+
+    /// Diff documents register a region only for the inline comments they render, which keeps the
+    /// check independent of the diff layout.
+    fn selected_diff_comment_is_visible(&self, area: Option<Rect>) -> bool {
+        if self.details_mode != DetailsMode::Diff {
+            return false;
+        }
+        let Some(area) = area else {
+            return self.current_selected_comment().is_some();
+        };
+        self.current_selected_comment().is_some() && self.selected_comment_region_is_visible(area)
+    }
+
+    fn selected_comment_region_is_visible(&self, area: Rect) -> bool {
         let details_area = details_area_for(self, area);
         let inner = details_content_area(self, details_area);
         if inner.height == 0 {

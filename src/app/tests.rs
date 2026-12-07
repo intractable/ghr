@@ -24494,12 +24494,12 @@ fn x_in_diff_warns_before_deleting_posted_comment_and_rejects_others() {
     app.focus = FocusTarget::Details;
 
     app.selected_comment_index = 0;
-    app.start_delete_selected_review_comment();
+    app.start_delete_selected_review_comment(None);
     assert!(app.review_comment_delete_dialog.is_none());
     assert_eq!(app.status, "selected comment cannot be deleted");
 
     app.selected_comment_index = 1;
-    app.start_delete_selected_review_comment();
+    app.start_delete_selected_review_comment(None);
     let dialog = app
         .review_comment_delete_dialog
         .as_ref()
