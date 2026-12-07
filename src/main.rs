@@ -26,15 +26,19 @@ use crate::model::{merge_refreshed_sections, section_counts};
 use crate::snapshot::SnapshotStore;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "A fast Rust GitHub dashboard")]
+#[command(
+    version,
+    about = "A fast Rust GitHub dashboard",
+    after_help = "ghr home is $GHR_HOME when set, otherwise ~/.ghr."
+)]
 struct Cli {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    #[arg(long, help = "Create ~/.ghr/config.toml if it does not exist")]
+    #[arg(long, help = "Create config.toml in ghr home if it does not exist")]
     init_config: bool,
 
-    #[arg(long, help = "Print ~/.ghr paths and exit")]
+    #[arg(long, help = "Print ghr home paths and exit")]
     print_paths: bool,
 
     #[arg(long, help = "Refresh the local snapshot before starting")]

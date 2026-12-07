@@ -369,7 +369,7 @@ Set `log_level` to `trace`, `debug`, `info`, `warn`, or `error`. In `debug` mode
 
 ## Local Data
 
-`ghr` keeps all local files in `~/.ghr`:
+`ghr` keeps all local files in `~/.ghr`, or in `$GHR_HOME` when it is set. `--config PATH` overrides only the config file location.
 
 - `config.toml`: user configuration
 - `ghr.db`: SQLite snapshot cache
