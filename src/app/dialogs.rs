@@ -4589,6 +4589,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line_owned(command_palette_key.to_string(), "open the command palette"),
         help_key_line("q", "quit ghr outside help"),
         help_key_line("q / Esc in diff", "return to the state before opening diff"),
+        help_key_line(
+            "q in diff of `ghr <PR>`",
+            "quit ghr instead of leaving the diff",
+        ),
         help_key_line("r", "refresh from GitHub"),
         help_key_line(
             "Tab / Shift+Tab",

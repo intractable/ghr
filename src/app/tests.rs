@@ -2676,6 +2676,206 @@ fn esc_in_diff_mode_returns_to_state_before_diff() {
     assert_eq!(app.status, "returned from diff");
 }
 
+fn startup_pull_request_app(view: StartupView) -> AppState {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.open_startup_pull_request(
+        work_item("pr-42", "chenyukang/ghr", 42, "Open a PR directly", None),
+        view,
+        &Config::default(),
+    );
+    app
+}
+
+#[test]
+fn startup_pull_request_opens_diff_with_details_focused() {
+    let app = startup_pull_request_app(StartupView::Diff);
+
+    assert_eq!(app.active_view, global_search_view_key());
+    assert_eq!(app.global_search_query, "#42");
+    assert_eq!(
+        app.current_section().map(|section| section.kind),
+        Some(SectionKind::PullRequests)
+    );
+    assert_eq!(
+        app.current_section()
+            .map(|section| section.filters.as_str()),
+        Some("#42 repo:chenyukang/ghr")
+    );
+    assert_eq!(
+        app.current_item().map(|item| item.id.as_str()),
+        Some("pr-42")
+    );
+    assert_eq!(app.details_mode, DetailsMode::Diff);
+    assert_eq!(app.focus, FocusTarget::Details);
+    assert_eq!(app.status, "loading diff");
+    assert!(app.viewing_startup_pull_request());
+}
+
+#[test]
+fn startup_pull_request_opens_conversation_with_details_focused() {
+    let app = startup_pull_request_app(StartupView::Conversation);
+
+    assert_eq!(app.active_view, global_search_view_key());
+    assert_eq!(
+        app.current_item().map(|item| item.id.as_str()),
+        Some("pr-42")
+    );
+    assert_eq!(app.details_mode, DetailsMode::Conversation);
+    assert_eq!(app.focus, FocusTarget::Details);
+}
+
+#[test]
+fn q_in_startup_pull_request_diff_quits() {
+    let mut app = startup_pull_request_app(StartupView::Diff);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let paths = test_paths();
+
+    let footer = footer_line(&app, &paths).to_string();
+    assert!(footer.contains("q quit"));
+    assert!(!footer.contains("q back"));
+    assert!(handle_key(
+        &mut app,
+        key(KeyCode::Char('q')),
+        &config,
+        &store,
+        &tx
+    ));
+
+    app.focus_list();
+    assert!(handle_key(
+        &mut app,
+        key(KeyCode::Char('q')),
+        &config,
+        &store,
+        &tx
+    ));
+}
+
+#[test]
+fn esc_in_startup_pull_request_diff_returns_to_conversation() {
+    let mut app = startup_pull_request_app(StartupView::Diff);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Esc),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(app.details_mode, DetailsMode::Conversation);
+    assert_eq!(app.focus, FocusTarget::Details);
+    assert_eq!(app.status, "returned from diff");
+
+    assert!(handle_key(
+        &mut app,
+        key(KeyCode::Char('q')),
+        &config,
+        &store,
+        &tx
+    ));
+}
+
+#[test]
+fn q_leaves_diff_of_other_pull_requests_in_startup_session() {
+    let mut app = startup_pull_request_app(StartupView::Conversation);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+
+    app.leave_global_search_results();
+    assert_eq!(app.current_item().map(|item| item.id.as_str()), Some("1"));
+    app.show_diff();
+    assert!(!app.q_quits_diff());
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('q')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(app.details_mode, DetailsMode::Conversation);
+    assert_eq!(app.status, "returned from diff");
+}
+
+#[test]
+fn r_in_startup_pull_request_refreshes_details_without_dashboard_refresh() {
+    let mut app = startup_pull_request_app(StartupView::Diff);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    app.details.insert(
+        "pr-42".to_string(),
+        DetailState::Loaded(vec![comment("alice", "first", None)]),
+    );
+    app.diffs.insert(
+        "pr-42".to_string(),
+        DiffState::Loaded(
+            parse_pull_request_diff(
+                r#"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1 @@
+-old
++new
+"#,
+            )
+            .expect("parse diff"),
+        ),
+    );
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('r')),
+        &config,
+        &store,
+        &tx
+    ));
+
+    assert!(rx.try_recv().is_err());
+    assert!(!app.refreshing);
+    assert!(!app.pending_full_refresh_after_view);
+    assert!(app.details_stale.contains("pr-42"));
+    assert!(app.current_diff().is_none());
+    assert_eq!(app.status, "refreshing pull request");
+}
+
+#[test]
+fn startup_pull_request_pauses_background_dashboard_refreshes_while_viewed() {
+    let mut app = startup_pull_request_app(StartupView::Diff);
+
+    assert!(!app.should_start_inbox_idle_refresh());
+
+    app.leave_global_search_results();
+    assert!(app.should_start_inbox_idle_refresh());
+}
+
+#[test]
+fn startup_pull_request_session_saves_dashboard_position_unchanged() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.focus_details();
+    app.details_scroll = 5;
+    let before = app.ui_state();
+
+    app.open_startup_pull_request(
+        work_item("pr-42", "chenyukang/ghr", 42, "Open a PR directly", None),
+        StartupView::Diff,
+        &Config::default(),
+    );
+    let after = app.ui_state();
+
+    assert_eq!(after.active_view, before.active_view);
+    assert_eq!(after.focus, before.focus);
+    assert_eq!(after.details_mode, before.details_mode);
+    assert_eq!(after.details_scroll, before.details_scroll);
+    assert_eq!(after.selected_comment_index, before.selected_comment_index);
+}
+
 #[test]
 fn v_opens_diff_from_any_focus_region() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
