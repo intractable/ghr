@@ -135,6 +135,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `h` / `l` in diff Details | Page down/up through the file diff; at file edges, jump to the next/previous file |
 | `g` / `G` | Jump to top/bottom in list, details, or diff; in conversation details, top clears comment focus and bottom focuses the last comment |
 | `[` / `]` in diff mode | Switch diff files |
+| `w` in diff mode | Toggle unified and side-by-side layout for the session |
 | `/` | In PR/issue lists, open the repo search dialog; in other lists, fuzzy filter the loaded list |
 | `f` | Filter the current PR/issue/inbox section with qualifiers such as `state:closed label:bug author:alice`, `unread reason:mention`, or `done`; empty input or `clear` resets |
 | `S` | Search matching PRs and issues; global PR/issue lists include a Repo field, repo tabs use remembered per-repo fields, and Inbox searches by state, reason, and repo; use `Tab` to switch fields, `↑`/`↓` to move candidates, `Enter` to choose or search, `Ctrl+S` to save reusable PR/issue conditions, and `Ctrl+U` to clear conditions |
@@ -323,6 +324,8 @@ issue_per_page = 50
 notification_limit = 50
 refetch_interval_seconds = 60
 include_read_notifications = true
+diff_layout = "unified"
+diff_side_by_side_min_width = 120
 
 [[pr_sections]]
 title = "Needs Attention"
@@ -364,6 +367,8 @@ Set `command_palette_key` to change the command palette shortcut. Printable keys
 Set `theme` to `"auto"`, `"dark"`, or `"light"` to switch the base TUI palette. Set `theme_name` for a fixed named theme such as `"catppuccin_mocha"`, `"gruvbox_light"`, `"github_dark"`, or `"terminal"` to reuse the terminal's own foreground, background, and 16 ANSI colors. `auto` follows the macOS system appearance and falls back to dark when the system theme cannot be detected; fixed themes do not auto-switch.
 
 Set `log_level` to `trace`, `debug`, `info`, `warn`, or `error`. In `debug` mode, direct GitHub API and `gh` / `gh api` requests plus UI focus/view changes and mouse clicks are written to `~/.ghr/ghr.log`. Failed API requests, failed `gh` executions, and non-zero `gh` results are logged at `error` level, so they are visible with the default `info` log level. The `Log` command also keeps an in-memory list of recent direct API and `gh` calls for the current session, including response errors and GitHub rate-limit failures. `RUST_LOG` still overrides this config value when it is set.
+
+Set `diff_layout` to `"unified"` or `"side-by-side"` to choose how PR diffs open; `w` switches layouts for the session. Side-by-side shows removed lines on the left and added lines on the right, and needs a Details pane at least `diff_side_by_side_min_width` columns wide (default 120); narrower panes show the unified layout. Review lines keep the same order in both layouts, so `j`/`k` walk a change block's removed lines before its added lines.
 
 `pr_per_page` and `issue_per_page` control the page size used for PR and issue search sections. Use `[` and `]` in the list to load adjacent GitHub result pages.
 
