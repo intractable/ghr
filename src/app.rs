@@ -1885,7 +1885,7 @@ struct DiffReturnState {
 }
 
 /// The pull request a session was started on, with the dashboard position loaded from UI state.
-/// The position is saved back unchanged so a pull request session does not move the dashboard.
+/// The position is saved back unchanged, so a pull request session leaves the dashboard as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StartupPullRequest {
     item_id: String,
