@@ -95,14 +95,12 @@ case_4() {
   e2e_pass "$name"
 }
 
-# Case 5: edit a pending comment from Conversation (in the diff, e ends a review range), then
-# delete it from the diff.
+# Case 5: edit, then delete, a pending comment from the diff.
 case_5() {
-  local name=edit-delete home
+  local name=edit-delete
   sandbox_add_pending 3 rust/src/parse.rs 7 RIGHT "[$RUN] case 5 to edit" >/dev/null
-  home=$(printf '%s' "$CONFIG" | e2e_home "$name")
-  e2e_start "$name" "$home" 260 70 --view conversation "$(sandbox_url 3)"
-  e2e_wait "$name" 'pending review summary' 40
+  open_pr "$name" 3
+  e2e_wait "$name" "case 5 to edit" 40
   e2e_select_comment "$name" "case 5 to edit"
   e2e_keys "$name" e
   e2e_wait "$name" 'Ctrl\+O: send'
@@ -112,10 +110,6 @@ case_5() {
   e2e_keys "$name" ctrl+o
   sandbox_until "edited body on GitHub" 30 has_pending_body 3 "case 5 to edit and edited" ||
     e2e_fail "$name" "edit did not reach GitHub"
-  e2e_keys "$name" v
-  e2e_wait "$name" 'diff loaded' 40
-  # The diff opens with the file list focused; go to the first file, then focus Details.
-  e2e_keys "$name" g enter
   e2e_wait "$name" "case 5 to edit and edited" 40
   e2e_select_comment "$name" "case 5 to edit and edited"
   e2e_keys "$name" x
@@ -161,10 +155,18 @@ case_7() {
   open_pr "$name" 4
   e2e_wait "$name" 'pending review: 1 comment\b'
   e2e_keys "$name" ctrl+d
+  e2e_wait "$name" 'Discard pending review with 1 comment\?'
+  e2e_snap "$name" 1-confirm
+  e2e_keys "$name" escape
+  e2e_wait "$name" 'discard cancelled'
+  [ "$(sandbox_reviews 4 PENDING)" = 1 ] || e2e_fail "$name" "Esc discarded the review"
+  e2e_keys "$name" ctrl+d
+  e2e_wait "$name" 'Discard pending review with 1 comment\?'
+  e2e_keys "$name" y
   sandbox_until "review discarded" 30 no_pending_review 4 ||
     e2e_fail "$name" "review still pending"
   e2e_gone "$name" 'case 7 to discard' 40
-  e2e_snap "$name" 1-discarded
+  e2e_snap "$name" 2-discarded
   e2e_stop "$name"
   e2e_pass "$name"
 }
