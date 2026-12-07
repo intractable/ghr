@@ -150,7 +150,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `+` | Add a reaction to the selected issue, PR, or focused comment |
 | `@` / `-` | Assign or unassign assignees on the selected issue or PR |
 | `c` in Details | Add a normal comment in conversation mode, or an inline review comment in diff mode |
-| `R` | Reply to the focused comment |
+| `R` | Reply to the focused comment; in diff Details, to the focused inline comment on screen |
 | `e` | Edit the focused comment in Details, or the selected issue or PR when no comment is focused |
 | `e` in diff Details | End the review range being marked; otherwise edit the focused inline comment when it is on screen |
 | `x` in diff Details | Delete the focused inline comment, pending or posted, after a confirmation |

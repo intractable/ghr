@@ -1499,11 +1499,16 @@ pub(super) fn footer_focus_primary_shortcuts(app: &AppState) -> Vec<Span<'static
                 push_footer_pair(&mut spans, "n/p", "comment", Color::LightBlue);
                 if app.diff_mark_in_progress() {
                     push_footer_pair(&mut spans, "e", "end range", Color::LightBlue);
-                } else if app
+                } else if let Some(comment) = app
                     .current_selected_comment()
-                    .is_some_and(|comment| comment.review.is_some() && comment.can_edit())
+                    .filter(|comment| comment.review.is_some())
                 {
-                    push_footer_pair(&mut spans, "e", "edit", Color::LightBlue);
+                    if comment.can_reply() {
+                        push_footer_pair(&mut spans, "R", "reply", Color::LightBlue);
+                    }
+                    if comment.can_edit() {
+                        push_footer_pair(&mut spans, "e", "edit", Color::LightBlue);
+                    }
                 }
                 push_footer_pair(&mut spans, "h/l", "page", Color::Cyan);
                 push_footer_pair(&mut spans, "i", "comments", Color::Yellow);
