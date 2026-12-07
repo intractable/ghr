@@ -151,7 +151,8 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `@` / `-` | Assign or unassign assignees on the selected issue or PR |
 | `c` in Details | Add a normal comment in conversation mode, or an inline review comment in diff mode |
 | `R` | Reply to the focused comment |
-| `e` | Edit the focused comment in Details, edit the selected issue or PR when no comment is focused, or end a review range in diff mode |
+| `e` | Edit the focused comment in Details, or the selected issue or PR when no comment is focused |
+| `e` in diff Details | End the review range being marked; otherwise edit the focused inline comment when it is on screen |
 | `x` in diff Details | Delete the focused inline comment, pending or posted, after a confirmation |
 | `z` | Resolve or unresolve the focused inline review thread |
 | `T` | Edit the selected issue or PR title, assignees, labels, and body |
@@ -165,7 +166,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `Tab` in merge confirmation | Cycle merge method |
 | `s` | Submit a PR review summary as comment, request changes, or approve |
 | `A` | Approve through the PR review summary flow |
-| `Ctrl+D` | Discard your pending PR review |
+| `Ctrl+D` | Discard your pending PR review; asks first and shows how many comments it deletes |
 | `E` | Open an enable auto-merge confirmation for the selected PR |
 | `O` | Open a disable auto-merge confirmation for the selected PR |
 | `D` | Toggle the selected open PR between draft and ready for review |
@@ -245,7 +246,7 @@ Pending reviews:
 - Inline comments and replies either join your pending review or post directly. The comment dialog title shows the target and `Ctrl+T` switches it; the choice applies to later comments on the same PR until ghr exits. The first `c` on a PR asks which to use unless `review_comment_target` is set.
 - GitHub rejects direct review comments and replies while you have a pending review, so the target stays on the pending review until you submit it with `s` or discard it with `Ctrl+D`.
 - Pending review comments always target the latest commit; select `All commits` with `V` to add one.
-- `e` edits a pending comment and `x` in the diff deletes one. `Ctrl+P` saves the summary on an existing pending review. GitHub cannot store a summary on a pending review that started without one, so ghr keeps that summary and sends it on submit. A pending review with comments can be submitted as a comment without a summary.
+- `e` edits the focused pending comment (in the diff, only while it is on screen) and `x` in the diff deletes it. `Ctrl+P` saves the summary on an existing pending review. GitHub cannot store a summary on a pending review that started without one, so ghr keeps that summary and sends it on submit. A pending review with comments can be submitted as a comment without a summary.
 
 Local PR checkout:
 
