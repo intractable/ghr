@@ -1544,7 +1544,7 @@ pub(super) fn footer_global_primary_shortcuts(app: &AppState) -> Vec<Span<'stati
     );
     push_footer_pair(&mut spans, "f", "filter", Color::LightCyan);
     push_footer_pair(&mut spans, "r", "refresh", Color::Yellow);
-    let q_action = if app.details_mode == DetailsMode::Diff {
+    let q_action = if app.details_mode == DetailsMode::Diff && !app.q_quits_diff() {
         "back"
     } else {
         "quit"

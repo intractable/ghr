@@ -1056,52 +1056,27 @@ async fn search_global_number(
     number: u64,
     config: &Config,
 ) -> Vec<SectionSnapshot> {
-    let view = global_search_view_key();
-    let display_filters = number_lookup_display_filters(query, repo, number);
-    let mut pull_requests = SectionSnapshot::empty_for_view(
-        view.clone(),
-        SectionKind::PullRequests,
-        "Pull Requests",
-        display_filters.clone(),
-    );
-    let mut issues =
-        SectionSnapshot::empty_for_view(view, SectionKind::Issues, "Issues", display_filters);
     let started = Instant::now();
 
     match fetch_number_lookup_item(repo, number, config.exclude_repos.as_slice()).await {
         Ok(item) => {
-            let now = Utc::now();
-            pull_requests.total_count = Some(0);
-            pull_requests.page = 1;
-            pull_requests.page_size = search_api_page_size(config.defaults.pr_per_page);
-            pull_requests.refreshed_at = Some(now);
-            issues.total_count = Some(0);
-            issues.page = 1;
-            issues.page_size = search_api_page_size(config.defaults.issue_per_page);
-            issues.refreshed_at = Some(now);
-
-            if let Some((kind, item)) = item {
-                match kind {
-                    SectionKind::PullRequests => {
-                        pull_requests.total_count = Some(1);
-                        pull_requests.items = vec![item];
-                    }
-                    SectionKind::Issues => {
-                        issues.total_count = Some(1);
-                        issues.items = vec![item];
-                    }
-                    SectionKind::Notifications => unreachable!("number lookup cannot return inbox"),
-                }
-            }
-
+            let sections = number_lookup_sections(query, repo, number, item, config);
+            let items_of = |kind: SectionKind| {
+                sections
+                    .iter()
+                    .filter(|section| section.kind == kind)
+                    .map(|section| section.items.len())
+                    .sum::<usize>()
+            };
             info!(
                 repo,
                 number,
-                pr_items = pull_requests.items.len(),
-                issue_items = issues.items.len(),
+                pr_items = items_of(SectionKind::PullRequests),
+                issue_items = items_of(SectionKind::Issues),
                 elapsed_ms = started.elapsed().as_millis(),
                 "global number search refreshed"
             );
+            sections
         }
         Err(error) => {
             let message = error.to_string();
@@ -1111,12 +1086,66 @@ async fn search_global_number(
                 error = %message,
                 "global number search failed"
             );
+            let (mut pull_requests, mut issues) = empty_number_lookup_sections(query, repo, number);
             pull_requests.error = Some(message.clone());
             issues.error = Some(message);
+            vec![pull_requests, issues]
+        }
+    }
+}
+
+/// Builds the global-search result sections for a number lookup that returned `item`.
+pub fn number_lookup_sections(
+    query: &str,
+    repo: &str,
+    number: u64,
+    item: Option<(SectionKind, WorkItem)>,
+    config: &Config,
+) -> Vec<SectionSnapshot> {
+    let (mut pull_requests, mut issues) = empty_number_lookup_sections(query, repo, number);
+    let now = Utc::now();
+    pull_requests.total_count = Some(0);
+    pull_requests.page = 1;
+    pull_requests.page_size = search_api_page_size(config.defaults.pr_per_page);
+    pull_requests.refreshed_at = Some(now);
+    issues.total_count = Some(0);
+    issues.page = 1;
+    issues.page_size = search_api_page_size(config.defaults.issue_per_page);
+    issues.refreshed_at = Some(now);
+
+    if let Some((kind, item)) = item {
+        match kind {
+            SectionKind::PullRequests => {
+                pull_requests.total_count = Some(1);
+                pull_requests.items = vec![item];
+            }
+            SectionKind::Issues => {
+                issues.total_count = Some(1);
+                issues.items = vec![item];
+            }
+            SectionKind::Notifications => unreachable!("number lookup cannot return inbox"),
         }
     }
 
     vec![pull_requests, issues]
+}
+
+fn empty_number_lookup_sections(
+    query: &str,
+    repo: &str,
+    number: u64,
+) -> (SectionSnapshot, SectionSnapshot) {
+    let view = global_search_view_key();
+    let display_filters = number_lookup_display_filters(query, repo, number);
+    let pull_requests = SectionSnapshot::empty_for_view(
+        view.clone(),
+        SectionKind::PullRequests,
+        "Pull Requests",
+        display_filters.clone(),
+    );
+    let issues =
+        SectionSnapshot::empty_for_view(view, SectionKind::Issues, "Issues", display_filters);
+    (pull_requests, issues)
 }
 
 async fn refresh_search_sections(
@@ -1493,7 +1522,7 @@ fn search_api_page_size(limit: usize) -> usize {
     limit.clamp(1, SEARCH_API_MAX_PAGE_SIZE)
 }
 
-async fn fetch_number_lookup_item(
+pub async fn fetch_number_lookup_item(
     repo: &str,
     number: u64,
     exclude_repos: &[String],

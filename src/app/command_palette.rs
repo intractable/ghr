@@ -372,7 +372,7 @@ pub(super) fn command_palette_commands(
             "q / Esc",
             "Diff",
             "Return to the state before opening diff",
-            palette_key(KeyCode::Char('q')),
+            palette_key(KeyCode::Esc),
         ),
         palette_command(
             "Toggle Diff Focus",

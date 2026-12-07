@@ -8,21 +8,24 @@ mod github_gh;
 mod github_queue;
 mod log;
 mod model;
+mod pr_ref;
 mod snapshot;
 mod state;
 mod theme;
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::Parser;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+use crate::app::{StartupTarget, StartupView};
 use crate::config::{Config, normalized_log_level};
 use crate::dirs::Paths;
-use crate::github::refresh_dashboard;
-use crate::model::{merge_refreshed_sections, section_counts};
+use crate::github::{fetch_number_lookup_item, refresh_dashboard};
+use crate::model::{SectionKind, merge_refreshed_sections, section_counts};
+use crate::pr_ref::{current_repo, parse_pr_ref};
 use crate::snapshot::SnapshotStore;
 
 #[derive(Debug, Parser)]
@@ -32,6 +35,22 @@ use crate::snapshot::SnapshotStore;
     after_help = "ghr home is $GHR_HOME when set, otherwise ~/.ghr."
 )]
 struct Cli {
+    #[arg(
+        value_name = "PR",
+        conflicts_with = "no_tui",
+        help = "Open a pull request: https://github.com/OWNER/REPO/pull/N, OWNER/REPO#N, or #N / N in the current directory's repository"
+    )]
+    pr: Option<String>,
+
+    #[arg(
+        long,
+        value_enum,
+        value_name = "VIEW",
+        requires = "pr",
+        help = "View to open the pull request in [default: diff]"
+    )]
+    view: Option<StartupView>,
+
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
@@ -73,10 +92,16 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let current_repo_remote_prompt = (!cli.no_tui)
+    let startup = match cli.pr.as_deref() {
+        Some(pr) => startup_pull_request(pr, cli.view.unwrap_or_default()).await?,
+        None => StartupTarget::Dashboard,
+    };
+    let opens_pull_request = matches!(startup, StartupTarget::PullRequest { .. });
+
+    let current_repo_remote_prompt = (!cli.no_tui && !opens_pull_request)
         .then(|| config.current_repo_remote_prompt())
         .flatten();
-    if current_repo_remote_prompt.is_none() {
+    if current_repo_remote_prompt.is_none() && !opens_pull_request {
         let (updated_config, repo_save_result) =
             config.include_current_git_repo_and_save(&paths.config_path);
         config = updated_config;
@@ -115,7 +140,24 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    app::run(config, paths, store, current_repo_remote_prompt).await
+    app::run(config, paths, store, current_repo_remote_prompt, startup).await
+}
+
+async fn startup_pull_request(value: &str, view: StartupView) -> Result<StartupTarget> {
+    let pr = parse_pr_ref(value)?;
+    let repo = match pr.repo {
+        Some(repo) => repo,
+        None => current_repo().await?,
+    };
+    // An explicitly named pull request opens even when its repository is in exclude_repos.
+    match fetch_number_lookup_item(&repo, pr.number, &[]).await? {
+        Some((SectionKind::PullRequests, item)) => Ok(StartupTarget::PullRequest {
+            item: Box::new(item),
+            view,
+        }),
+        Some(_) => bail!("{repo}#{} is an issue, not a pull request", pr.number),
+        None => bail!("pull request {repo}#{} not found", pr.number),
+    }
 }
 
 fn init_logging(
@@ -166,5 +208,29 @@ fn print_summary(sections: &[crate::model::SectionSnapshot]) {
             unread,
             suffix
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pull_request_argument_defaults_to_diff_view() {
+        let cli = Cli::try_parse_from(["ghr", "chenyukang/ghr#7"]).expect("parse");
+
+        assert_eq!(cli.pr.as_deref(), Some("chenyukang/ghr#7"));
+        assert_eq!(cli.view.unwrap_or_default(), StartupView::Diff);
+
+        let cli = Cli::try_parse_from(["ghr", "7", "--view", "conversation"]).expect("parse");
+        assert_eq!(cli.view, Some(StartupView::Conversation));
+    }
+
+    #[test]
+    fn view_flag_requires_pull_request_argument() {
+        assert!(Cli::try_parse_from(["ghr", "--view", "diff"]).is_err());
+        assert!(Cli::try_parse_from(["ghr", "7", "--view", "files"]).is_err());
+        assert!(Cli::try_parse_from(["ghr", "7", "--no-tui"]).is_err());
+        assert!(Cli::try_parse_from(["ghr"]).expect("parse").pr.is_none());
     }
 }
