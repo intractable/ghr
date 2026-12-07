@@ -37,7 +37,8 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tracing::{debug, warn};
 
 use crate::config::{
-    Config, CurrentRepoRemotePrompt, DEFAULT_COMMAND_PALETTE_KEY, DEFAULT_EDITOR_SUBMIT_KEY,
+    Config, CurrentRepoRemotePrompt, DEFAULT_COMMAND_PALETTE_KEY,
+    DEFAULT_DIFF_SIDE_BY_SIDE_MIN_WIDTH, DEFAULT_EDITOR_SUBMIT_KEY, DiffLayout,
     GitHubRemoteCandidate, RepoConfig, SavedSearchFilterConfig, github_repo_from_remote_url,
     repo_remote_config_value,
 };
@@ -1704,6 +1705,8 @@ struct AppState {
     diff_mode_state: HashMap<String, DiffModeState>,
     diff_inline_comments_visible: bool,
     revealed_diff_inline_comments: HashMap<String, HashSet<usize>>,
+    diff_layout: DiffLayout,
+    diff_side_by_side_min_width: u16,
     conversation_details_state: HashMap<String, ConversationDetailsState>,
     seen_item_updated_at: HashMap<String, DateTime<Utc>>,
     action_hints: HashMap<String, ActionHintState>,
@@ -2062,6 +2065,8 @@ pub async fn run(
     app.load_editor_drafts(editor_drafts);
     app.command_palette_key = normalized_command_palette_key(&config.defaults.command_palette_key);
     app.editor_submit_key = normalized_editor_submit_key(&config.defaults.editor_submit_key);
+    app.diff_layout = config.defaults.diff_layout;
+    app.diff_side_by_side_min_width = config.defaults.diff_side_by_side_min_width;
     if let StartupTarget::PullRequest { item, view } = startup {
         app.open_startup_pull_request(*item, view, &config);
     }
@@ -3292,6 +3297,8 @@ impl AppState {
             diff_mode_state: HashMap::new(),
             diff_inline_comments_visible: true,
             revealed_diff_inline_comments: HashMap::new(),
+            diff_layout: DiffLayout::Unified,
+            diff_side_by_side_min_width: DEFAULT_DIFF_SIDE_BY_SIDE_MIN_WIDTH,
             conversation_details_state,
             seen_item_updated_at: ui_state.seen_item_updated_at.clone(),
             action_hints: HashMap::new(),
@@ -8156,6 +8163,30 @@ impl AppState {
             self.status = "diff comments shown".to_string();
         } else {
             self.status = "diff comments hidden; click markers to reveal threads".to_string();
+        }
+    }
+
+    fn toggle_diff_layout(&mut self, area: Option<Rect>) {
+        self.diff_layout = self.diff_layout.toggled();
+        let details_width = area.map(|area| {
+            let details_area = details_area_for(self, area);
+            details_content_area(self, details_area).width
+        });
+        self.status = match details_width {
+            Some(width) if self.diff_layout_for_width(width) != self.diff_layout => format!(
+                "side-by-side needs {} columns; showing unified",
+                self.diff_side_by_side_min_width
+            ),
+            _ => format!("diff layout: {}", self.diff_layout.label()),
+        };
+        self.ensure_selected_diff_line_visible(area);
+    }
+
+    fn diff_layout_for_width(&self, width: u16) -> DiffLayout {
+        if self.diff_layout == DiffLayout::SideBySide && width < self.diff_side_by_side_min_width {
+            DiffLayout::Unified
+        } else {
+            self.diff_layout
         }
     }
 

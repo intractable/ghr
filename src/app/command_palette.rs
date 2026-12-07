@@ -711,6 +711,13 @@ pub(super) fn command_palette_commands(
             palette_key(KeyCode::Char('c')),
         ),
         palette_command(
+            "Toggle Diff Layout",
+            "w",
+            "Diff",
+            "Switch the diff between unified and side-by-side layout",
+            palette_key(KeyCode::Char('w')),
+        ),
+        palette_command(
             "Confirm PR Action",
             "y / Enter",
             "Dialog",

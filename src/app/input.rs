@@ -513,6 +513,10 @@ pub(super) fn handle_key_in_area_mut(
             app.toggle_diff_inline_comments();
             return false;
         }
+        KeyCode::Char('w') if app.details_mode == DetailsMode::Diff => {
+            app.toggle_diff_layout(area);
+            return false;
+        }
         KeyCode::Char('q') => return true,
         KeyCode::Char('?') => app.show_help_dialog(),
         KeyCode::Char('r') => trigger_refresh(app, config, store, tx),
@@ -2102,14 +2106,14 @@ pub(super) fn handle_left_click(
         return;
     }
     if app.details_mode == DetailsMode::Diff
-        && let Some(comment_indices) = document.inline_comment_marker_at(line_index)
+        && let Some(comment_indices) = document.inline_comment_marker_at(line_index, column)
     {
         debug!(comment_indices = ?comment_indices, "inline comment marker clicked");
         app.toggle_revealed_diff_inline_comments(comment_indices);
         return;
     }
     if app.details_mode == DetailsMode::Diff
-        && let Some(diff_line) = document.diff_line_at(line_index)
+        && let Some(diff_line) = document.diff_line_at(line_index, column)
     {
         debug!(line = ?diff_line, "diff line clicked");
         app.handle_diff_line_click(diff_line, None);
