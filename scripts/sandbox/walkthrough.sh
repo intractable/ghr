@@ -6,7 +6,8 @@
 #
 # Usage: walkthrough.sh          create what is missing, print the PR URLs
 #        walkthrough.sh reset    also delete every review and comment on the three PRs, then
-#                                recreate the starting state
+#                                recreate the starting state; tour 1 is replaced with a new PR
+#                                when it holds a submitted review
 # Run it inside the fork's dev shell, after setup.sh.
 set -euo pipefail
 
@@ -286,6 +287,13 @@ for n in 1 2 3; do
   if [ "$MODE" = reset ]; then
     log "resetting PR $pr"
     clear_pr "$pr"
+    # A submitted review with a summary cannot be deleted, so tour 1 gets a fresh PR.
+    if [ "$n" = 1 ] && [ "$(gh api "repos/$REPO/pulls/$pr/reviews" --jq length)" != 0 ]; then
+      log "replacing PR $pr"
+      gh pr close "$pr" -R "$REPO" --delete-branch >/dev/null 2>&1
+      git -C "$WORK" fetch -q --prune origin
+      pr=$(ensure_pr "$n")
+    fi
   fi
   if [ "$n" != 1 ] && ! has_activity "$pr"; then
     log "seeding PR $pr"
