@@ -112,6 +112,17 @@ curl -fsSL https://raw.githubusercontent.com/chenyukang/ghr/main/install.sh | GH
 
 Run `ghr` after setting a token or completing `gh auth login`. When started inside a Git checkout with a GitHub remote, ghr adds that repository as a local project tab automatically.
 
+Pass a pull request to open it directly:
+
+```bash
+ghr https://github.com/OWNER/REPO/pull/123   # trailing /files, query, or fragment is ignored
+ghr OWNER/REPO#123
+ghr 123                                      # or #123; the repository comes from `gh repo view` in the current directory
+ghr 123 --view conversation                  # default: --view diff
+```
+
+ghr shows the pull request as a one-item search result with Details focused. It skips the current-repo prompt, and dashboard refreshes pause while that pull request is shown. `q` in its diff quits ghr, `r` refreshes only that pull request, and the saved dashboard position is left unchanged. A reference that is not a pull request exits with an error.
+
 ## Keybindings
 
 Press `?` in the TUI for the live shortcut reference. The top-right status shows the current app state; the footer stays focused on the most useful shortcuts for the active area.
@@ -142,7 +153,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `x` / `Delete` in Inbox | Mark the selected GitHub inbox notification done |
 | `v` | Open PR diff mode |
 | `V` | Select a contiguous commit range or all PR changes |
-| `q` in diff mode | Return to the state before opening diff |
+| `q` in diff mode | Return to the state before opening diff; quit instead in the diff of the pull request passed to `ghr <PR>` |
 | `o` | Open the selected item in the browser; in diff mode, open the PR `changes` page; in Details, open the focused check URL when one is selected |
 | `a` | Add a normal issue or PR comment |
 | `L` | Add a label to the selected issue or PR; type a prefix and choose from repo labels |
@@ -185,7 +196,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `Ctrl+X` in editor dialogs | Delete the current line |
 | `Ctrl+Z` / `Cmd+Z` in editor dialogs | Undo text edits |
 | `Ctrl+R` / `Cmd+Shift+Z` in editor dialogs | Redo text edits |
-| `r` | Refresh the active tab first, then run a full background refresh |
+| `r` | Refresh the active tab first, then run a full background refresh; on the pull request passed to `ghr <PR>`, refresh only its details |
 | `q` / `Ctrl+C` | Save UI state and quit |
 
 ## Commands
