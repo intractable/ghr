@@ -80,6 +80,6 @@ e2e_snap() {
   e2e_screen "$1" >"$E2E_CAPTURES/$1-$2.txt"
 }
 
-e2e_stop() { rex block close "$(e2e_block "$1")" >/dev/null 2>&1; }
+e2e_stop() { rex block close "$(e2e_block "$1")" >/dev/null 2>&1 || true; }
 
 e2e_pass() { printf 'PASS %s\n' "$1"; }
