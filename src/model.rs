@@ -178,6 +178,16 @@ impl CommentPreview {
     pub fn can_reply(&self) -> bool {
         self.kind.can_reply()
     }
+
+    pub fn is_pending_review_comment(&self) -> bool {
+        self.review.as_ref().is_some_and(|review| review.is_pending)
+    }
+
+    pub fn can_delete_review_comment(&self) -> bool {
+        self.review.as_ref().is_some_and(|review| {
+            review.node_id.is_some() && review.viewer_can_delete.unwrap_or(self.is_mine)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +230,7 @@ impl CommentPreviewKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewCommentPreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<String>,
@@ -247,6 +257,13 @@ pub struct ReviewCommentPreview {
     pub is_resolved: bool,
     #[serde(default)]
     pub is_outdated: bool,
+    /// Part of the viewer's pending review: visible only to the viewer until submitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_can_delete: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

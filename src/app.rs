@@ -38,21 +38,24 @@ use tracing::{debug, warn};
 
 use crate::config::{
     Config, CurrentRepoRemotePrompt, DEFAULT_COMMAND_PALETTE_KEY, DEFAULT_EDITOR_SUBMIT_KEY,
-    GitHubRemoteCandidate, RepoConfig, SavedSearchFilterConfig, github_repo_from_remote_url,
-    repo_remote_config_value,
+    GitHubRemoteCandidate, RepoConfig, ReviewCommentTarget, SavedSearchFilterConfig,
+    github_repo_from_remote_url, repo_remote_config_value,
 };
 use crate::dirs::Paths;
 use crate::github::{
     AssigneeAction, CommentFetchResult, GitHubRateLimitSnapshot, ItemDetailsMetadata, MergeMethod,
-    PullRequestCommit, PullRequestReviewCommentTarget, PullRequestReviewEvent, RefreshScope,
-    add_issue_comment_reaction, add_issue_label, add_issue_reaction,
-    add_pull_request_review_comment_reaction, approve_pull_request, change_issue_milestone,
-    close_issue, close_pull_request, convert_pull_request_to_draft, create_issue, create_milestone,
-    create_pending_pull_request_review, create_pull_request, disable_pull_request_auto_merge,
-    discard_pending_pull_request_review, edit_issue_comment, edit_item_metadata,
-    edit_pull_request_review_comment, enable_pull_request_auto_merge, fetch_comments,
-    fetch_commit_range_diff, fetch_github_rate_limits, fetch_open_milestones,
-    fetch_pull_request_action_hints, fetch_pull_request_commits, fetch_pull_request_diff,
+    PendingReview, PendingReviewSnapshot, PullRequestCommit, PullRequestReviewCommentTarget,
+    PullRequestReviewEvent, RefreshScope, add_issue_comment_reaction, add_issue_label,
+    add_issue_reaction, add_pending_pull_request_review_comment,
+    add_pending_pull_request_review_reply, add_pull_request_review_comment_reaction,
+    approve_pull_request, change_issue_milestone, close_issue, close_pull_request,
+    convert_pull_request_to_draft, create_issue, create_milestone,
+    create_pending_pull_request_review, create_pull_request, delete_pull_request_review_comment,
+    disable_pull_request_auto_merge, discard_pending_pull_request_review, edit_issue_comment,
+    edit_item_metadata, edit_pending_pull_request_review_comment, edit_pull_request_review_comment,
+    enable_pull_request_auto_merge, fetch_comments, fetch_commit_range_diff,
+    fetch_github_rate_limits, fetch_open_milestones, fetch_pull_request_action_hints,
+    fetch_pull_request_commits, fetch_pull_request_diff, fetch_pull_request_pending_review,
     fetch_repository_assignees, fetch_repository_labels, mark_all_notifications_read,
     mark_notification_thread_done, mark_notification_thread_read,
     mark_pull_request_ready_for_review, merge_pull_request, mute_notification_thread,
@@ -63,8 +66,8 @@ use crate::github::{
     request_pull_request_reviewers, rerun_failed_pull_request_checks, search_github_users,
     search_global, set_pull_request_review_thread_resolved, submit_pending_pull_request_review,
     submit_pull_request_review, subscribe_notification_thread, unsubscribe_notification_thread,
-    update_issue_assignees, update_item_subscription, update_pull_request_branch,
-    with_background_github_priority,
+    update_issue_assignees, update_item_subscription, update_pending_pull_request_review,
+    update_pull_request_branch, with_background_github_priority,
 };
 #[cfg(test)]
 use crate::model::PullRequestCommitActivityPreview;
@@ -72,8 +75,8 @@ use crate::model::{
     ActionHints, CheckRunSummary, CheckSummary, CommentPreview, CommentPreviewKind,
     CommitCheckStatus, EditorDraft, FailedCheckRunSummary, ItemKind, LinkedIssue,
     LinkedPullRequest, Milestone, PullRequestBranch, PullRequestCommitPreview,
-    PullRequestReviewActor, ReactionSummary, SectionKind, SectionSnapshot, WorkItem,
-    builtin_view_key, configured_sections, global_search_view_key,
+    PullRequestReviewActor, ReactionSummary, ReviewCommentPreview, SectionKind, SectionSnapshot,
+    WorkItem, builtin_view_key, configured_sections, global_search_view_key,
     mark_all_notifications_read_in_section, mark_notification_done_in_section,
     mark_notification_read_in_section, merge_cached_sections, merge_refreshed_sections,
     repo_view_key, section_view_key,
@@ -99,6 +102,7 @@ mod keymap;
 mod layout;
 mod mentions;
 mod participants;
+mod pending_reviews;
 mod pr_checkout;
 mod render;
 mod runtime;
@@ -134,6 +138,7 @@ use layout::{
     split_percent_from_column, splitter_contains,
 };
 use participants::*;
+use pending_reviews::*;
 #[cfg(test)]
 use pr_checkout::run_git_pr_checkout_ref;
 use pr_checkout::{
@@ -255,7 +260,18 @@ enum AppMsg {
     },
     ReviewDraftCreated {
         item_id: String,
+        save: ReviewDraftSave,
         result: std::result::Result<PendingReviewState, String>,
+    },
+    PendingReviewLoaded {
+        item_id: String,
+        result: std::result::Result<PendingReviewSnapshot, String>,
+    },
+    ReviewCommentDeleted {
+        item_id: String,
+        comment_id: Option<u64>,
+        pending: bool,
+        result: std::result::Result<(), String>,
     },
     ReviewSubmitted {
         item_id: String,
@@ -445,6 +461,7 @@ enum CommentDialogMode {
         comment_index: usize,
         comment_id: u64,
         is_review: bool,
+        pending_node_id: Option<String>,
     },
     Review {
         target: DiffReviewTarget,
@@ -456,6 +473,8 @@ struct CommentDialog {
     mode: CommentDialogMode,
     body: EditorText,
     scroll: u16,
+    /// Set for inline review comments and review replies.
+    target: Option<ReviewCommentTarget>,
 }
 
 #[derive(Debug, Clone)]
@@ -498,7 +517,65 @@ struct PendingReviewSubmit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingReviewState {
     review_id: u64,
+    node_id: String,
     body: String,
+    comment_count: usize,
+    /// A summary saved with Ctrl+P that GitHub could not store on the review; submit sends it.
+    unsaved_summary: Option<String>,
+}
+
+impl PendingReviewState {
+    fn from_github(review: PendingReview) -> Self {
+        Self {
+            review_id: review.review_id,
+            node_id: review.node_id,
+            body: review.body,
+            comment_count: review.comment_count,
+            unsaved_summary: None,
+        }
+    }
+
+    fn summary(&self) -> &str {
+        self.unsaved_summary.as_deref().unwrap_or(&self.body)
+    }
+}
+
+/// How Ctrl+P in the review summary dialog stores the summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewDraftSave {
+    Create,
+    UpdateSummary,
+    /// GitHub refuses to edit a pending review whose summary is empty.
+    KeepSummary,
+}
+
+fn review_draft_save_plan(existing: Option<&PendingReviewState>) -> ReviewDraftSave {
+    match existing {
+        None => ReviewDraftSave::Create,
+        Some(pending) if pending.body.trim().is_empty() => ReviewDraftSave::KeepSummary,
+        Some(_) => ReviewDraftSave::UpdateSummary,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewCommentTargetAction {
+    Review,
+    Reply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReviewCommentTargetPrompt {
+    action: ReviewCommentTargetAction,
+}
+
+#[derive(Debug, Clone)]
+struct ReviewCommentDeleteDialog {
+    item: WorkItem,
+    comment_id: Option<u64>,
+    node_id: String,
+    pending: bool,
+    location: String,
+    excerpt: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1540,14 +1617,18 @@ enum PendingCommentMode {
     Post,
     ReviewReply {
         comment_id: u64,
+        /// The parent comment's thread, when the reply joins the pending review.
+        pending_parent: Option<Box<ReviewCommentPreview>>,
     },
     Edit {
         comment_index: usize,
         comment_id: u64,
         is_review: bool,
+        pending_node_id: Option<String>,
     },
     Review {
         target: DiffReviewTarget,
+        pending: bool,
     },
 }
 
@@ -1596,6 +1677,8 @@ const DIFF_DOUBLE_CLICK_MAX: Duration = Duration::from_millis(450);
 const DETAILS_LOAD_DEBOUNCE: Duration = Duration::from_millis(350);
 const COMMENTS_AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const COMMENTS_POST_REFRESH_DELAY: Duration = Duration::from_secs(1);
+const DIRECT_COMMENT_BLOCKED_STATUS: &str =
+    "submit or discard the pending review to comment directly";
 const EDITOR_DRAFT_AUTO_SAVE_INTERVAL: Duration = Duration::from_secs(2);
 const RECENT_ITEM_DWELL: Duration = Duration::from_secs(5);
 const AUTO_THEME_CHECK_INTERVAL: Duration = Duration::from_secs(30);
@@ -1757,6 +1840,13 @@ struct AppState {
     review_submit_dialog: Option<ReviewSubmitDialog>,
     review_submit_running: bool,
     pending_reviews: HashMap<String, PendingReviewState>,
+    pending_review_refreshing: HashSet<String>,
+    pending_review_refresh_requested_at: HashMap<String, Instant>,
+    review_comment_targets: HashMap<String, ReviewCommentTarget>,
+    review_comment_target_default: Option<ReviewCommentTarget>,
+    review_comment_target_prompt: Option<ReviewCommentTargetPrompt>,
+    review_comment_delete_dialog: Option<ReviewCommentDeleteDialog>,
+    deleting_review_comment: bool,
     item_edit_dialog: Option<ItemEditDialog>,
     item_edit_running: bool,
     pr_action_dialog: Option<PrActionDialog>,
@@ -2031,6 +2121,7 @@ pub async fn run(
     app.load_editor_drafts(editor_drafts);
     app.command_palette_key = normalized_command_palette_key(&config.defaults.command_palette_key);
     app.editor_submit_key = normalized_editor_submit_key(&config.defaults.editor_submit_key);
+    app.review_comment_target_default = config.defaults.review_comment_target;
     let startup_setup_dialog = startup_setup_dialog();
     if let Some(dialog) = startup_setup_dialog {
         app.show_setup_dialog(dialog);
@@ -2151,6 +2242,10 @@ async fn run_loop(
         };
         needs_draw |= app.ensure_current_details_loading(tx);
         needs_draw |= app.ensure_current_comments_auto_refresh(tx);
+        needs_draw |= app.ensure_current_pending_review_refresh(
+            Duration::from_secs(config.defaults.pending_review_refresh_seconds),
+            tx,
+        );
         needs_draw |= app.ensure_current_diff_loading(tx);
         app.sync_recent_details_visit(Instant::now());
         if app.take_recent_items_dirty() {
@@ -2839,6 +2934,8 @@ fn text_input_active(app: &AppState) -> bool {
         || app.top_menu_switcher.is_some()
         || app.theme_switcher.is_some()
         || app.cache_clear_dialog.is_some()
+        || app.review_comment_target_prompt.is_some()
+        || app.review_comment_delete_dialog.is_some()
 }
 
 fn is_assignee_assign_key(key: KeyEvent) -> bool {
@@ -3308,6 +3405,13 @@ impl AppState {
             review_submit_dialog: None,
             review_submit_running: false,
             pending_reviews: HashMap::new(),
+            pending_review_refreshing: HashSet::new(),
+            pending_review_refresh_requested_at: HashMap::new(),
+            review_comment_targets: HashMap::new(),
+            review_comment_target_default: None,
+            review_comment_target_prompt: None,
+            review_comment_delete_dialog: None,
+            deleting_review_comment: false,
             item_edit_dialog: None,
             item_edit_running: false,
             pr_action_dialog: None,
@@ -4127,6 +4231,7 @@ impl AppState {
                     self.details_auto_retry_blocked.remove(&item_id);
                     self.remember_details_synced_at(&item_id, &result);
                     self.apply_comment_fetch_result_metadata(&item_id, &result);
+                    self.keep_cached_pending_comments(&item_id, &mut result);
                     self.merge_optimistic_comments(&item_id, &mut result.comments);
                     self.details
                         .insert(item_id.clone(), DetailState::Loaded(result.comments));
@@ -4185,6 +4290,7 @@ impl AppState {
             }
             AppMsg::CommentPosted { item_id, result } => match result {
                 Ok(comment) => {
+                    let pending = comment.is_pending_review_comment();
                     self.remember_optimistic_comment(&item_id, &comment);
                     let index = self.append_local_comment(&item_id, comment);
                     self.selected_comment_index = index;
@@ -4196,11 +4302,19 @@ impl AppState {
                     self.posting_comment = false;
                     self.clear_pending_comment_draft_local();
                     self.pending_comment_submit = None;
-                    self.status = "comment posted".to_string();
-                    self.message_dialog = Some(success_message_dialog(
-                        "Comment Posted",
-                        "GitHub accepted the comment; comments will refresh in the background.",
-                    ));
+                    if pending {
+                        self.status = "reply added to pending review".to_string();
+                        self.message_dialog = Some(success_message_dialog(
+                            "Added to Pending Review",
+                            "GitHub added the reply to your pending review; it stays hidden from others until you submit with s.",
+                        ));
+                    } else {
+                        self.status = "comment posted".to_string();
+                        self.message_dialog = Some(success_message_dialog(
+                            "Comment Posted",
+                            "GitHub accepted the comment; comments will refresh in the background.",
+                        ));
+                    }
                 }
                 Err(error) => {
                     let setup_dialog = setup_dialog_from_error(&error);
@@ -4233,6 +4347,7 @@ impl AppState {
                     self.details_refreshing.remove(&item_id);
                     self.remember_details_synced_at(&item_id, &result);
                     self.apply_comment_fetch_result_metadata(&item_id, &result);
+                    self.keep_cached_pending_comments(&item_id, &mut result);
                     self.merge_optimistic_comments(&item_id, &mut result.comments);
                     self.details
                         .insert(item_id.clone(), DetailState::Loaded(result.comments));
@@ -4268,6 +4383,7 @@ impl AppState {
             },
             AppMsg::ReviewCommentPosted { item_id, result } => match result {
                 Ok(comment) => {
+                    let pending = comment.is_pending_review_comment();
                     self.remember_optimistic_comment(&item_id, &comment);
                     let index = self.append_local_comment(&item_id, comment);
                     self.selected_comment_index = index;
@@ -4279,11 +4395,19 @@ impl AppState {
                     self.posting_comment = false;
                     self.clear_pending_comment_draft_local();
                     self.pending_comment_submit = None;
-                    self.status = "review comment posted".to_string();
-                    self.message_dialog = Some(success_message_dialog(
-                        "Review Comment Posted",
-                        "GitHub accepted the review comment; comments will refresh in the background.",
-                    ));
+                    if pending {
+                        self.status = "review comment added to pending review".to_string();
+                        self.message_dialog = Some(success_message_dialog(
+                            "Added to Pending Review",
+                            "GitHub added the comment to your pending review; it stays hidden from others until you submit with s.",
+                        ));
+                    } else {
+                        self.status = "review comment posted".to_string();
+                        self.message_dialog = Some(success_message_dialog(
+                            "Review Comment Posted",
+                            "GitHub accepted the review comment; comments will refresh in the background.",
+                        ));
+                    }
                 }
                 Err(error) => {
                     let setup_dialog = setup_dialog_from_error(&error);
@@ -4320,6 +4444,7 @@ impl AppState {
                     self.details_refreshing.remove(&item_id);
                     self.remember_details_synced_at(&item_id, &result);
                     self.apply_comment_fetch_result_metadata(&item_id, &result);
+                    self.keep_cached_pending_comments(&item_id, &mut result);
                     self.merge_optimistic_comments(&item_id, &mut result.comments);
                     self.details
                         .insert(item_id.clone(), DetailState::Loaded(result.comments));
@@ -4364,6 +4489,7 @@ impl AppState {
                     self.details_refreshing.remove(&item_id);
                     self.remember_details_synced_at(&item_id, &result);
                     self.apply_comment_fetch_result_metadata(&item_id, &result);
+                    self.keep_cached_pending_comments(&item_id, &mut result);
                     self.merge_optimistic_comments(&item_id, &mut result.comments);
                     self.details
                         .insert(item_id.clone(), DetailState::Loaded(result.comments));
@@ -4742,7 +4868,11 @@ impl AppState {
                     }
                 }
             }
-            AppMsg::ReviewDraftCreated { item_id, result } => {
+            AppMsg::ReviewDraftCreated {
+                item_id,
+                save,
+                result,
+            } => {
                 self.review_submit_running = false;
                 match result {
                     Ok(pending) => {
@@ -4750,11 +4880,25 @@ impl AppState {
                             .insert(item_id.clone(), pending.clone());
                         self.mark_action_hints_stale(item_id.clone());
                         self.details_stale.insert(item_id);
-                        self.status = "pending review created".to_string();
-                        self.message_dialog = Some(success_message_dialog(
-                            "Pending Review Created",
-                            "GitHub created a pending review. Press s to submit it or D to discard it.",
-                        ));
+                        let (status, title, body) = match save {
+                            ReviewDraftSave::Create => (
+                                "pending review created",
+                                "Pending Review Created",
+                                "GitHub created a pending review. Press s to submit it or Ctrl+D to discard it.",
+                            ),
+                            ReviewDraftSave::UpdateSummary => (
+                                "pending review summary updated",
+                                "Pending Review Updated",
+                                "GitHub saved the summary on the pending review. Press s to submit it or Ctrl+D to discard it.",
+                            ),
+                            ReviewDraftSave::KeepSummary => (
+                                "pending review summary kept for submit",
+                                "Summary Kept",
+                                "GitHub stores no summary on a pending review that started without one. ghr keeps it until you submit the review with s.",
+                            ),
+                        };
+                        self.status = status.to_string();
+                        self.message_dialog = Some(success_message_dialog(title, body));
                     }
                     Err(error) => {
                         let setup_dialog = setup_dialog_from_error(&error);
@@ -4839,6 +4983,7 @@ impl AppState {
                 match result {
                     Ok(()) => {
                         self.pending_reviews.remove(&item_id);
+                        self.replace_pending_comments(&item_id, Vec::new());
                         self.mark_action_hints_stale(item_id.clone());
                         self.details_stale.insert(item_id);
                         self.status = "pending review discarded; refreshing".to_string();
@@ -4861,6 +5006,58 @@ impl AppState {
                             self.message_dialog = None;
                         }
                         self.status = "pending review discard failed".to_string();
+                    }
+                }
+            }
+            AppMsg::PendingReviewLoaded { item_id, result } => {
+                self.pending_review_refreshing.remove(&item_id);
+                match result {
+                    Ok(snapshot) => {
+                        self.apply_pending_review(&item_id, snapshot.review);
+                        self.replace_pending_comments(&item_id, snapshot.comments);
+                    }
+                    Err(error) => {
+                        warn!(item_id = %item_id, error = %error, "pending review refresh failed");
+                        if self.current_item().is_some_and(|item| item.id == item_id) {
+                            self.status = format!(
+                                "pending review refresh failed: {}",
+                                compact_error_label(&error)
+                            );
+                        }
+                    }
+                }
+            }
+            AppMsg::ReviewCommentDeleted {
+                item_id,
+                comment_id,
+                pending,
+                result,
+            } => {
+                self.deleting_review_comment = false;
+                match result {
+                    Ok(()) => {
+                        self.remove_local_comment(&item_id, comment_id);
+                        if pending {
+                            if let Some(review) = self.pending_reviews.get_mut(&item_id) {
+                                review.comment_count = review.comment_count.saturating_sub(1);
+                            }
+                            self.status = "pending comment deleted".to_string();
+                        } else {
+                            self.details_stale.insert(item_id);
+                            self.status = "comment deleted; refreshing".to_string();
+                        }
+                        self.message_dialog = Some(success_message_dialog(
+                            "Comment Deleted",
+                            if pending {
+                                "GitHub removed the comment from the pending review."
+                            } else {
+                                "GitHub deleted the comment from the pull request."
+                            },
+                        ));
+                    }
+                    Err(error) => {
+                        self.show_operation_error_dialog("Delete Failed", &error);
+                        self.status = "comment delete failed".to_string();
                     }
                 }
             }
@@ -6497,6 +6694,9 @@ impl AppState {
         }
         if let Some(milestone) = &result.item_milestone {
             self.mark_item_milestone(item_id, milestone.as_ref());
+        }
+        if let Some(pending_review) = &result.pending_review {
+            self.apply_pending_review(item_id, pending_review.clone());
         }
     }
 
@@ -9864,7 +10064,7 @@ impl AppState {
                     ReviewSubmitMode::Pending {
                         review_id: pending.review_id,
                     },
-                    pending.body.clone(),
+                    pending.summary().to_string(),
                 )
             })
             .unwrap_or((ReviewSubmitMode::New, String::new()));
@@ -9900,6 +10100,11 @@ impl AppState {
         let tx_for_submit = tx.clone();
         let tx_for_pending = tx.clone();
         let tx_for_mentions = tx.clone();
+        let existing_pending = self
+            .review_submit_dialog
+            .as_ref()
+            .and_then(|dialog| self.pending_reviews.get(&dialog.item.id))
+            .cloned();
         self.handle_review_submit_dialog_key_with_submit(
             key,
             area,
@@ -9921,7 +10126,12 @@ impl AppState {
                 }
             },
             move |item, body| {
-                start_review_draft_create(item, body, tx_for_pending.clone());
+                start_review_draft_create(
+                    item,
+                    body,
+                    existing_pending.clone(),
+                    tx_for_pending.clone(),
+                );
             },
         );
         self.ensure_mention_candidates_for_active_editor(None, &tx_for_mentions);
@@ -10007,11 +10217,19 @@ impl AppState {
             return;
         }
         self.review_submit_running = true;
-        self.message_dialog = Some(info_message_dialog(
-            "Creating Pending Review",
-            "Waiting for GitHub to create the pending review...",
-        ));
-        self.status = "creating pending review".to_string();
+        if self.pending_reviews.contains_key(&item.id) {
+            self.message_dialog = Some(info_message_dialog(
+                "Saving Pending Review",
+                "Waiting for GitHub to save the pending review summary...",
+            ));
+            self.status = "saving pending review summary".to_string();
+        } else {
+            self.message_dialog = Some(info_message_dialog(
+                "Creating Pending Review",
+                "Waiting for GitHub to create the pending review...",
+            ));
+            self.status = "creating pending review".to_string();
+        }
         create_pending(item, body);
         self.scroll_review_submit_dialog_to_cursor_in_area(area);
     }
@@ -10019,7 +10237,13 @@ impl AppState {
     fn prepare_review_submit(&mut self) -> Option<PendingReviewSubmit> {
         let dialog = self.review_submit_dialog.take()?;
         let body = dialog.body.text().trim().to_string();
-        if dialog.event.requires_body() && body.is_empty() {
+        // GitHub accepts a pending review with comments without a summary.
+        let has_pending_comments = matches!(dialog.mode, ReviewSubmitMode::Pending { .. })
+            && self
+                .pending_reviews
+                .get(&dialog.item.id)
+                .is_some_and(|pending| pending.comment_count > 0);
+        if dialog.event.requires_body() && body.is_empty() && !has_pending_comments {
             let event = dialog.event;
             self.review_submit_dialog = Some(dialog);
             self.status = format!("{} review needs a summary", event.label());
@@ -10597,6 +10821,15 @@ impl AppState {
         }
         let author = comment.author.clone();
         let review_comment_id = comment.review.as_ref().and(comment.id);
+        let comment_target = if review_comment_id.is_some() {
+            let Some(target) = self.review_comment_target_for(&item.id) else {
+                self.show_review_comment_target_prompt(ReviewCommentTargetAction::Reply);
+                return;
+            };
+            Some(target)
+        } else {
+            None
+        };
         self.finish_details_visit(Instant::now());
         self.focus = FocusTarget::Details;
         self.search_active = false;
@@ -10620,6 +10853,9 @@ impl AppState {
             body,
             reply_comment_draft_key(&item, &comment, self.selected_comment_index),
         );
+        if let Some(dialog) = &mut self.comment_dialog {
+            dialog.target = comment_target;
+        }
         self.scroll_comment_dialog_to_cursor();
         self.status = if loaded {
             format!("loaded reply draft for @{author}")
@@ -10714,11 +10950,17 @@ impl AppState {
         self.item_edit_dialog = None;
         self.assignee_dialog = None;
         let body = comment.body.clone();
+        let pending_node_id = comment
+            .review
+            .as_ref()
+            .filter(|review| review.is_pending)
+            .and_then(|review| review.node_id.clone());
         let loaded = self.open_comment_dialog_with_draft(
             CommentDialogMode::Edit {
                 comment_index: self.selected_comment_index,
                 comment_id,
                 is_review: comment.review.is_some(),
+                pending_node_id,
             },
             body,
             edit_comment_draft_key(&item, comment_id, comment.review.is_some()),
@@ -10755,6 +10997,10 @@ impl AppState {
                 return;
             }
         };
+        let Some(comment_target) = self.review_comment_target_for(&item.id) else {
+            self.show_review_comment_target_prompt(ReviewCommentTargetAction::Review);
+            return;
+        };
 
         self.finish_details_visit(Instant::now());
         self.focus = FocusTarget::Details;
@@ -10776,6 +11022,9 @@ impl AppState {
             String::new(),
             review_comment_draft_key(&item, &target),
         );
+        if let Some(dialog) = &mut self.comment_dialog {
+            dialog.target = Some(comment_target);
+        }
         self.scroll_comment_dialog_to_cursor();
         self.status = if loaded {
             format!("loaded review draft for {}", target.location_label())
@@ -10804,10 +11053,14 @@ impl AppState {
                     tx_for_submit.clone(),
                 );
             }
-            PendingCommentMode::ReviewReply { comment_id } => {
+            PendingCommentMode::ReviewReply {
+                comment_id,
+                pending_parent,
+            } => {
                 start_review_reply_submit(
                     submit.item,
                     comment_id,
+                    pending_parent,
                     submit.body,
                     draft_clear_task(submit.draft_key, store_for_submit.clone()),
                     tx_for_submit.clone(),
@@ -10817,21 +11070,26 @@ impl AppState {
                 comment_index,
                 comment_id,
                 is_review,
+                pending_node_id,
             } => {
                 start_comment_edit(
                     submit.item,
-                    comment_index,
-                    comment_id,
-                    is_review,
+                    CommentEditTarget {
+                        comment_index,
+                        comment_id,
+                        is_review,
+                        pending_node_id,
+                    },
                     submit.body,
                     draft_clear_task(submit.draft_key, store_for_submit.clone()),
                     tx_for_submit.clone(),
                 );
             }
-            PendingCommentMode::Review { target } => {
+            PendingCommentMode::Review { target, pending } => {
                 start_review_comment_submit(
                     submit.item,
                     target,
+                    pending,
                     submit.body,
                     draft_clear_task(submit.draft_key, store_for_submit.clone()),
                     tx_for_submit.clone(),
@@ -11498,6 +11756,9 @@ impl AppState {
                     submit(pending);
                 }
             }
+            KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.toggle_comment_dialog_target()
+            }
             _ => {
                 if let Some(dialog) = &mut self.comment_dialog
                     && dialog.body.input_key(key, true)
@@ -11554,30 +11815,75 @@ impl AppState {
             self.status = "nothing selected".to_string();
             return None;
         };
+        let to_pending = dialog.target == Some(ReviewCommentTarget::Pending);
         let mode = match dialog.mode.clone() {
             CommentDialogMode::New => PendingCommentMode::Post,
             CommentDialogMode::Reply {
                 review_comment_id: Some(comment_id),
                 ..
-            } => PendingCommentMode::ReviewReply { comment_id },
+            } => {
+                let pending_parent = if to_pending {
+                    let parent = self
+                        .current_comments()
+                        .and_then(|comments| {
+                            comments
+                                .iter()
+                                .find(|comment| comment.id == Some(comment_id))
+                        })
+                        .and_then(|comment| comment.review.clone())
+                        .filter(|review| review.thread_id.is_some());
+                    let Some(parent) = parent else {
+                        self.comment_dialog = Some(dialog);
+                        self.status = "review thread id unavailable; refresh comments".to_string();
+                        return None;
+                    };
+                    Some(Box::new(parent))
+                } else {
+                    None
+                };
+                PendingCommentMode::ReviewReply {
+                    comment_id,
+                    pending_parent,
+                }
+            }
             CommentDialogMode::Reply { .. } => PendingCommentMode::Post,
             CommentDialogMode::Edit {
                 comment_index,
                 comment_id,
                 is_review,
+                pending_node_id,
             } => PendingCommentMode::Edit {
                 comment_index,
                 comment_id,
                 is_review,
+                pending_node_id,
             },
-            CommentDialogMode::Review { target } => PendingCommentMode::Review { target },
+            CommentDialogMode::Review { target } => {
+                // addPullRequestReviewThread has no commit input; it always targets the head.
+                if to_pending && target.commit_id.is_some() {
+                    self.comment_dialog = Some(dialog);
+                    self.status = "pending review comments target the latest commit; select All commits with V".to_string();
+                    return None;
+                }
+                PendingCommentMode::Review {
+                    target,
+                    pending: to_pending,
+                }
+            }
         };
         self.posting_comment = true;
         self.message_dialog = Some(comment_pending_dialog(&mode));
         self.status = match &mode {
             PendingCommentMode::Post => "posting comment".to_string(),
+            PendingCommentMode::ReviewReply {
+                pending_parent: Some(_),
+                ..
+            } => "adding reply to pending review".to_string(),
             PendingCommentMode::ReviewReply { .. } => "posting review reply".to_string(),
             PendingCommentMode::Edit { .. } => "updating comment".to_string(),
+            PendingCommentMode::Review { pending: true, .. } => {
+                "adding comment to pending review".to_string()
+            }
             PendingCommentMode::Review { .. } => "posting review comment".to_string(),
         };
         let pending = PendingCommentSubmit {
@@ -12911,6 +13217,8 @@ impl AppState {
             || self.project_add_dialog.is_some()
             || self.project_remove_dialog.is_some()
             || self.cache_clear_dialog.is_some()
+            || self.review_comment_target_prompt.is_some()
+            || self.review_comment_delete_dialog.is_some()
             || self.search_active
             || self.comment_search_active
             || self.global_search_active
