@@ -727,6 +727,9 @@ pub(super) fn handle_key_in_area_mut(
             KeyCode::Char('R') if app.details_mode == DetailsMode::Conversation => {
                 app.start_reply_to_selected_comment()
             }
+            KeyCode::Char('R') if app.details_mode == DetailsMode::Diff => {
+                app.reply_to_visible_diff_comment(area)
+            }
             KeyCode::Char('z') if key.modifiers.is_empty() => {
                 app.toggle_selected_review_thread_resolution(tx)
             }

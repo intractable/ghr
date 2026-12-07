@@ -7951,6 +7951,20 @@ impl AppState {
 
     /// `e` in the diff: a range being marked takes precedence, then the focused inline comment on
     /// screen. Otherwise it ends a range, which reports that none was begun.
+    /// Replies only to an inline comment the user can see, so `R` never opens a reply to a
+    /// comment in another file or scrolled out of view.
+    fn reply_to_visible_diff_comment(&mut self, area: Option<Rect>) {
+        if self.selected_diff_comment_is_visible(area)
+            && self
+                .current_selected_comment()
+                .is_some_and(|comment| comment.review.is_some())
+        {
+            self.start_reply_to_selected_comment();
+        } else {
+            self.status = "press n / p to focus an inline comment".to_string();
+        }
+    }
+
     fn edit_comment_or_end_diff_mark(&mut self, area: Option<Rect>) {
         if !self.diff_mark_in_progress()
             && self.selected_diff_comment_is_visible(area)

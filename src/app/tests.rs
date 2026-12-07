@@ -25517,11 +25517,9 @@ fn press_in_diff_area(app: &mut AppState, code: KeyCode) {
 fn e_in_diff_edits_visible_selected_pending_comment() {
     let mut app = long_pending_review_diff_app();
     app.details_scroll = selected_diff_comment_scrolls(&app).0;
-    assert!(
-        footer_line(&app, &test_paths())
-            .to_string()
-            .contains("e edit")
-    );
+    let footer = footer_line(&app, &test_paths()).to_string();
+    assert!(footer.contains("R reply"));
+    assert!(footer.contains("e edit"));
 
     press_in_diff_area(&mut app, KeyCode::Char('e'));
 
@@ -25537,6 +25535,31 @@ fn e_in_diff_edits_visible_selected_pending_comment() {
         }
     );
     assert!(!app.diff_mark.contains_key("1"));
+}
+
+#[test]
+fn capital_r_in_diff_replies_to_visible_selected_comment_only() {
+    let mut app = long_pending_review_diff_app();
+    let (on_screen, off_screen) = selected_diff_comment_scrolls(&app);
+    app.details_scroll = off_screen;
+
+    press_in_diff_area(&mut app, KeyCode::Char('R'));
+
+    assert!(app.comment_dialog.is_none());
+    assert_eq!(app.status, "press n / p to focus an inline comment");
+
+    app.details_scroll = on_screen;
+    press_in_diff_area(&mut app, KeyCode::Char('R'));
+
+    let dialog = app.comment_dialog.as_ref().expect("reply dialog");
+    assert!(matches!(
+        dialog.mode,
+        CommentDialogMode::Reply {
+            comment_index: 0,
+            review_comment_id: Some(10),
+            ..
+        }
+    ));
 }
 
 #[test]
