@@ -4370,6 +4370,54 @@ pub(super) fn draw_review_comment_delete_dialog(
     );
 }
 
+pub(super) fn draw_pending_review_discard_dialog(
+    frame: &mut Frame<'_>,
+    dialog: &PendingReviewDiscardDialog,
+    area: Rect,
+) {
+    let dialog_area = cache_clear_confirm_area(area);
+    let noun = if dialog.comment_count == 1 {
+        "comment"
+    } else {
+        "comments"
+    };
+    let lines = vec![
+        Line::from(format!(
+            "Discard pending review with {} {noun}?",
+            dialog.comment_count
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "This deletes every draft comment in it.",
+            active_theme().subtle(),
+        )),
+    ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(active_theme().panel().fg(active_theme().error))
+        .style(modal_surface_style())
+        .title(Span::styled(
+            "Discard Pending Review",
+            active_theme()
+                .panel()
+                .fg(active_theme().error)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let paragraph = Paragraph::new(Text::from(lines))
+        .block(block)
+        .style(modal_text_style())
+        .wrap(Wrap { trim: false });
+
+    frame.render_widget(Clear, dialog_area);
+    frame.render_widget(paragraph, dialog_area);
+    draw_modal_footer(
+        frame,
+        area,
+        dialog_area,
+        modal_footer_line("y/Enter: discard review    Esc: cancel"),
+    );
+}
+
 pub(super) fn comment_dialog_cursor_position(
     body: &str,
     cursor: usize,
@@ -4773,7 +4821,7 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("U", "open PR update-branch confirmation"),
         help_key_line("s", "submit a PR review summary"),
         help_key_line("A", "approve via the PR review summary"),
-        help_key_line("Ctrl+D", "discard a pending PR review"),
+        help_key_line("Ctrl+D", "discard a pending PR review, after confirming"),
         help_key_line("E", "open PR enable auto-merge confirmation"),
         help_key_line("O", "open PR disable auto-merge confirmation"),
         help_key_line("D", "toggle PR draft / ready for review"),
@@ -4797,7 +4845,7 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("a", "add a normal PR comment"),
         help_key_line("s", "submit a PR review summary"),
         help_key_line("A", "approve via the PR review summary"),
-        help_key_line("Ctrl+D", "discard a pending PR review"),
+        help_key_line("Ctrl+D", "discard a pending PR review, after confirming"),
         help_key_line("D", "toggle PR draft / ready for review"),
         help_key_line("E", "open PR enable auto-merge confirmation"),
         help_key_line("O", "open PR disable auto-merge confirmation"),
@@ -4829,7 +4877,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("V", "select a commit or the entire PR diff"),
         help_key_line("[ / ]", "jump previous / next diff file"),
         help_key_line("m in diff", "begin a review range"),
-        help_key_line("e in diff", "end the review range"),
+        help_key_line(
+            "e in diff",
+            "edit the focused inline comment on screen, or end the range being marked",
+        ),
         help_key_line(
             "x in diff",
             "delete the focused inline comment, pending or posted, after confirming",
@@ -4858,7 +4909,7 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("U", "open PR update-branch confirmation"),
         help_key_line("s", "submit a PR review summary"),
         help_key_line("A", "approve via the PR review summary"),
-        help_key_line("Ctrl+D", "discard a pending PR review"),
+        help_key_line("Ctrl+D", "discard a pending PR review, after confirming"),
         help_key_line("E", "open PR enable auto-merge confirmation"),
         help_key_line("O", "open PR disable auto-merge confirmation"),
         help_key_line("D", "toggle PR draft / ready for review"),

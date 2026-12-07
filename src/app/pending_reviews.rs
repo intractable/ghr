@@ -192,6 +192,7 @@ impl AppState {
         self.comment_dialog.is_some()
             || self.posting_comment
             || self.review_comment_delete_dialog.is_some()
+            || self.pending_review_discard_dialog.is_some()
             || self.deleting_review_comment
             || self.review_submit_running
     }
@@ -270,7 +271,7 @@ impl AppState {
         self.status = format!("comment target: {}", review_comment_target_label(next));
     }
 
-    pub(super) fn start_delete_selected_review_comment(&mut self) {
+    pub(super) fn start_delete_selected_review_comment(&mut self, area: Option<Rect>) {
         let Some(item) = self.current_item().cloned() else {
             self.status = "nothing selected".to_string();
             return;
@@ -283,7 +284,11 @@ impl AppState {
             self.status = "comment delete already running".to_string();
             return;
         }
-        let Some(comment) = self.current_selected_comment().cloned() else {
+        let Some(comment) = self
+            .current_selected_comment()
+            .filter(|_| self.selected_diff_comment_is_visible(area))
+            .cloned()
+        else {
             self.status = "no comment selected; press n / p to focus an inline comment".to_string();
             return;
         };
@@ -348,6 +353,72 @@ impl AppState {
                 ));
                 self.status = "deleting comment".to_string();
                 submit(dialog);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn start_pending_review_discard_dialog(&mut self) {
+        let Some(item) = self.current_item().cloned() else {
+            self.status = "nothing selected".to_string();
+            return;
+        };
+        if item.kind != ItemKind::PullRequest || item.number.is_none() {
+            self.status = "selected item is not a pull request".to_string();
+            return;
+        }
+        let Some(pending) = self.pending_reviews.get(&item.id) else {
+            self.status = "no pending review to discard".to_string();
+            return;
+        };
+        if self.review_submit_running {
+            self.status = "review action already running".to_string();
+            return;
+        }
+        self.pending_review_discard_dialog = Some(PendingReviewDiscardDialog {
+            review_id: pending.review_id,
+            comment_count: pending.comment_count,
+            item,
+        });
+        self.status = "confirm discard pending review".to_string();
+    }
+
+    pub(super) fn handle_pending_review_discard_key(
+        &mut self,
+        key: KeyEvent,
+        tx: &UnboundedSender<AppMsg>,
+    ) {
+        self.handle_pending_review_discard_key_with_submit(key, |item, review_id| {
+            start_pending_review_discard(item, review_id, tx.clone());
+        });
+    }
+
+    pub(super) fn handle_pending_review_discard_key_with_submit<F>(
+        &mut self,
+        key: KeyEvent,
+        mut submit: F,
+    ) where
+        F: FnMut(WorkItem, u64),
+    {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+                self.pending_review_discard_dialog = None;
+                self.status = "discard cancelled".to_string();
+            }
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                let Some(dialog) = self.pending_review_discard_dialog.take() else {
+                    return;
+                };
+                self.review_submit_dialog = None;
+                self.comment_dialog = None;
+                self.pr_action_dialog = None;
+                self.review_submit_running = true;
+                self.message_dialog = Some(info_message_dialog(
+                    "Discarding Pending Review",
+                    "Waiting for GitHub to discard the pending review...",
+                ));
+                self.status = "discarding pending review".to_string();
+                submit(dialog.item, dialog.review_id);
             }
             _ => {}
         }

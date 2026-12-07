@@ -580,6 +580,13 @@ struct ReviewCommentDeleteDialog {
     excerpt: String,
 }
 
+#[derive(Debug, Clone)]
+struct PendingReviewDiscardDialog {
+    item: WorkItem,
+    review_id: u64,
+    comment_count: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReactionContent {
     PlusOne,
@@ -1850,6 +1857,7 @@ struct AppState {
     review_comment_target_default: Option<ReviewCommentTarget>,
     review_comment_target_prompt: Option<ReviewCommentTargetPrompt>,
     review_comment_delete_dialog: Option<ReviewCommentDeleteDialog>,
+    pending_review_discard_dialog: Option<PendingReviewDiscardDialog>,
     deleting_review_comment: bool,
     item_edit_dialog: Option<ItemEditDialog>,
     item_edit_running: bool,
@@ -2979,6 +2987,7 @@ fn text_input_active(app: &AppState) -> bool {
         || app.cache_clear_dialog.is_some()
         || app.review_comment_target_prompt.is_some()
         || app.review_comment_delete_dialog.is_some()
+        || app.pending_review_discard_dialog.is_some()
 }
 
 fn is_assignee_assign_key(key: KeyEvent) -> bool {
@@ -3456,6 +3465,7 @@ impl AppState {
             review_comment_target_default: None,
             review_comment_target_prompt: None,
             review_comment_delete_dialog: None,
+            pending_review_discard_dialog: None,
             deleting_review_comment: false,
             item_edit_dialog: None,
             item_edit_running: false,
@@ -7933,6 +7943,27 @@ impl AppState {
         self.update_diff_mark_status(&item_id);
     }
 
+    fn diff_mark_in_progress(&self) -> bool {
+        self.current_item()
+            .and_then(|item| self.diff_mark.get(&item.id))
+            .is_some_and(|mark| mark.is_pending())
+    }
+
+    /// `e` in the diff: a range being marked takes precedence, then the focused inline comment on
+    /// screen. Otherwise it ends a range, which reports that none was begun.
+    fn edit_comment_or_end_diff_mark(&mut self, area: Option<Rect>) {
+        if !self.diff_mark_in_progress()
+            && self.selected_diff_comment_is_visible(area)
+            && self
+                .current_selected_comment()
+                .is_some_and(|comment| comment.review.is_some())
+        {
+            self.start_edit_selected_comment_dialog();
+        } else {
+            self.end_diff_mark();
+        }
+    }
+
     fn end_diff_mark(&mut self) {
         let Some((item_id, targets)) = self.diff_review_context("nothing to mark") else {
             return;
@@ -9171,6 +9202,22 @@ impl AppState {
         let Some(area) = area else {
             return self.current_selected_comment().is_some();
         };
+        self.selected_comment_region_is_visible(area)
+    }
+
+    /// Diff documents register a region only for the inline comments they render, which keeps the
+    /// check independent of the diff layout.
+    fn selected_diff_comment_is_visible(&self, area: Option<Rect>) -> bool {
+        if self.details_mode != DetailsMode::Diff {
+            return false;
+        }
+        let Some(area) = area else {
+            return self.current_selected_comment().is_some();
+        };
+        self.current_selected_comment().is_some() && self.selected_comment_region_is_visible(area)
+    }
+
+    fn selected_comment_region_is_visible(&self, area: Rect) -> bool {
         let details_area = details_area_for(self, area);
         let inner = details_content_area(self, details_area);
         if inner.height == 0 {
@@ -10416,44 +10463,6 @@ impl AppState {
             body,
             mode,
         })
-    }
-
-    fn discard_pending_review(&mut self, tx: &UnboundedSender<AppMsg>) {
-        self.discard_pending_review_with_submit(|item, review_id| {
-            start_pending_review_discard(item, review_id, tx.clone());
-        });
-    }
-
-    fn discard_pending_review_with_submit<F>(&mut self, mut submit: F)
-    where
-        F: FnMut(WorkItem, u64),
-    {
-        let Some(item) = self.current_item().cloned() else {
-            self.status = "nothing selected".to_string();
-            return;
-        };
-        if item.kind != ItemKind::PullRequest || item.number.is_none() {
-            self.status = "selected item is not a pull request".to_string();
-            return;
-        }
-        let Some(pending) = self.pending_reviews.get(&item.id).cloned() else {
-            self.status = "no pending review to discard".to_string();
-            return;
-        };
-        if self.review_submit_running {
-            self.status = "review action already running".to_string();
-            return;
-        }
-        self.review_submit_dialog = None;
-        self.comment_dialog = None;
-        self.pr_action_dialog = None;
-        self.review_submit_running = true;
-        self.message_dialog = Some(info_message_dialog(
-            "Discarding Pending Review",
-            "Waiting for GitHub to discard the pending review...",
-        ));
-        self.status = "discarding pending review".to_string();
-        submit(item, pending.review_id);
     }
 
     fn scroll_review_submit_dialog(&mut self, delta: i16, area: Option<Rect>) {
@@ -13361,6 +13370,7 @@ impl AppState {
             || self.cache_clear_dialog.is_some()
             || self.review_comment_target_prompt.is_some()
             || self.review_comment_delete_dialog.is_some()
+            || self.pending_review_discard_dialog.is_some()
             || self.search_active
             || self.comment_search_active
             || self.global_search_active

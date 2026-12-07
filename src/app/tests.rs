@@ -17881,8 +17881,9 @@ fn pending_review_submit_and_discard_use_local_pending_review() {
 
     app.review_submit_running = false;
     app.review_submit_dialog = None;
+    app.start_pending_review_discard_dialog();
     let mut discarded = None;
-    app.discard_pending_review_with_submit(|item, review_id| {
+    app.handle_pending_review_discard_key_with_submit(key(KeyCode::Enter), |item, review_id| {
         discarded = Some((item.id, review_id));
     });
 
@@ -25259,12 +25260,12 @@ fn x_in_diff_warns_before_deleting_posted_comment_and_rejects_others() {
     app.focus = FocusTarget::Details;
 
     app.selected_comment_index = 0;
-    app.start_delete_selected_review_comment();
+    app.start_delete_selected_review_comment(None);
     assert!(app.review_comment_delete_dialog.is_none());
     assert_eq!(app.status, "selected comment cannot be deleted");
 
     app.selected_comment_index = 1;
-    app.start_delete_selected_review_comment();
+    app.start_delete_selected_review_comment(None);
     let dialog = app
         .review_comment_delete_dialog
         .as_ref()
@@ -25460,4 +25461,179 @@ fn pending_review_renders_in_diff_and_conversation() {
         .position(|line| line == "pending review: 1 comment  s submit  Ctrl+D discard")
         .expect("pending review entry");
     assert!(conversation[summary + 1].contains("summary text"));
+}
+
+fn long_pending_review_diff_app() -> AppState {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.show_diff();
+    let added = (1..=40)
+        .map(|line| format!("+line {line}\n"))
+        .collect::<String>();
+    app.diffs.insert(
+        "1".to_string(),
+        DiffState::Loaded(
+            parse_pull_request_diff(&format!(
+                "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1,40 @@\n{added}"
+            ))
+            .expect("parse diff"),
+        ),
+    );
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![pending_review_comment(10, 1, 0)]),
+    );
+    app.apply_pending_review("1", Some(pending_review(77, 1, "")));
+    app.focus = FocusTarget::Details;
+    app.selected_comment_index = 0;
+    app
+}
+
+const DIFF_TEST_AREA: Rect = Rect::new(0, 0, 100, 16);
+
+/// Returns the scroll offsets that put the selected inline comment on and off screen.
+fn selected_diff_comment_scrolls(app: &AppState) -> (u16, u16) {
+    let inner = details_content_area(app, details_area_for(app, DIFF_TEST_AREA));
+    let document = build_details_document(app, inner.width);
+    let region = document.comment_region(0).expect("inline comment region");
+    assert!(region.end_line + 1 < document.lines.len());
+    (region.start_line as u16, (region.end_line + 1) as u16)
+}
+
+fn press_in_diff_area(app: &mut AppState, code: KeyCode) {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    assert!(!handle_key_in_area(
+        app,
+        key(code),
+        &config,
+        &store,
+        &tx,
+        Some(DIFF_TEST_AREA)
+    ));
+}
+
+#[test]
+fn e_in_diff_edits_visible_selected_pending_comment() {
+    let mut app = long_pending_review_diff_app();
+    app.details_scroll = selected_diff_comment_scrolls(&app).0;
+    assert!(
+        footer_line(&app, &test_paths())
+            .to_string()
+            .contains("e edit")
+    );
+
+    press_in_diff_area(&mut app, KeyCode::Char('e'));
+
+    let dialog = app.comment_dialog.as_ref().expect("edit dialog");
+    assert_eq!(dialog.body.text(), "pending note 10");
+    assert_eq!(
+        dialog.mode,
+        CommentDialogMode::Edit {
+            comment_index: 0,
+            comment_id: 10,
+            is_review: true,
+            pending_node_id: Some("PRRC_10".to_string()),
+        }
+    );
+    assert!(!app.diff_mark.contains_key("1"));
+}
+
+#[test]
+fn e_in_diff_ends_range_while_mark_is_in_progress() {
+    let mut app = long_pending_review_diff_app();
+
+    press_in_diff_area(&mut app, KeyCode::Char('m'));
+    assert!(app.diff_mark_in_progress());
+    assert!(
+        footer_line(&app, &test_paths())
+            .to_string()
+            .contains("e end range")
+    );
+    press_in_diff_area(&mut app, KeyCode::Char('j'));
+    press_in_diff_area(&mut app, KeyCode::Char('e'));
+
+    assert!(app.comment_dialog.is_none());
+    let mark = app.diff_mark.get("1").copied().expect("diff mark");
+    assert!(mark.complete);
+}
+
+#[test]
+fn e_in_diff_without_visible_selected_comment_keeps_range_end() {
+    let mut app = long_pending_review_diff_app();
+    let (on_screen, off_screen) = selected_diff_comment_scrolls(&app);
+    app.details_scroll = off_screen;
+
+    press_in_diff_area(&mut app, KeyCode::Char('e'));
+
+    assert!(app.comment_dialog.is_none());
+    assert_eq!(app.status, "press m to begin mark first");
+
+    app.details_scroll = on_screen;
+    app.clear_selected_comment();
+    press_in_diff_area(&mut app, KeyCode::Char('e'));
+
+    assert!(app.comment_dialog.is_none());
+    assert_eq!(app.status, "press m to begin mark first");
+}
+
+#[test]
+fn x_in_diff_refuses_off_screen_selected_comment() {
+    let mut app = long_pending_review_diff_app();
+    let (on_screen, off_screen) = selected_diff_comment_scrolls(&app);
+    app.details_scroll = off_screen;
+
+    press_in_diff_area(&mut app, KeyCode::Char('x'));
+
+    assert!(app.review_comment_delete_dialog.is_none());
+    assert_eq!(
+        app.status,
+        "no comment selected; press n / p to focus an inline comment"
+    );
+
+    app.details_scroll = on_screen;
+    press_in_diff_area(&mut app, KeyCode::Char('x'));
+    assert!(app.review_comment_delete_dialog.is_some());
+}
+
+#[test]
+fn ctrl_d_confirms_before_discarding_pending_review() {
+    let mut app = long_pending_review_diff_app();
+    let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+
+    assert!(!handle_key(&mut app, ctrl_d, &config, &store, &tx));
+    let dialog = app
+        .pending_review_discard_dialog
+        .as_ref()
+        .expect("discard dialog");
+    assert_eq!((dialog.review_id, dialog.comment_count), (77, 1));
+    assert!(!app.review_submit_running);
+    assert_eq!(app.status, "confirm discard pending review");
+
+    for cancel in [KeyCode::Esc, KeyCode::Char('n')] {
+        app.start_pending_review_discard_dialog();
+        app.handle_pending_review_discard_key_with_submit(key(cancel), |_, _| {
+            panic!("cancel should not discard")
+        });
+        assert!(app.pending_review_discard_dialog.is_none());
+        assert!(!app.review_submit_running);
+        assert_eq!(app.status, "discard cancelled");
+        assert!(app.pending_reviews.contains_key("1"));
+    }
+
+    app.start_pending_review_discard_dialog();
+    let mut discarded = None;
+    app.handle_pending_review_discard_key_with_submit(
+        key(KeyCode::Char('y')),
+        |item, review_id| {
+            discarded = Some((item.id, review_id));
+        },
+    );
+    assert_eq!(discarded, Some(("1".to_string(), 77)));
+    assert!(app.pending_review_discard_dialog.is_none());
+    assert!(app.review_submit_running);
+    assert_eq!(app.status, "discarding pending review");
 }

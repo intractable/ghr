@@ -118,6 +118,7 @@ pub(super) fn mouse_wheel_target(
         || app.cache_clear_dialog.is_some()
         || app.review_comment_target_prompt.is_some()
         || app.review_comment_delete_dialog.is_some()
+        || app.pending_review_discard_dialog.is_some()
         || app.message_dialog.is_some()
         || app.item_edit_dialog.is_some()
         || app.pr_action_dialog.is_some()
@@ -364,6 +365,11 @@ pub(super) fn handle_key_in_area_mut(
         return false;
     }
 
+    if app.pending_review_discard_dialog.is_some() {
+        app.handle_pending_review_discard_key(key, tx);
+        return false;
+    }
+
     if app.comment_dialog.is_some() {
         clear_dialog_text_selection(app);
         if editor_save_draft_key(key) {
@@ -508,7 +514,7 @@ pub(super) fn handle_key_in_area_mut(
         return false;
     }
     if is_ctrl_d_key(key) {
-        app.discard_pending_review(tx);
+        app.start_pending_review_discard_dialog();
         return false;
     }
 
@@ -762,11 +768,13 @@ pub(super) fn handle_key_in_area_mut(
             KeyCode::Char('G') if app.details_mode == DetailsMode::Diff => {
                 app.scroll_diff_details_to_bottom(area)
             }
-            KeyCode::Char('e') if app.details_mode == DetailsMode::Diff => app.end_diff_mark(),
+            KeyCode::Char('e') if app.details_mode == DetailsMode::Diff => {
+                app.edit_comment_or_end_diff_mark(area)
+            }
             KeyCode::Char('x')
                 if app.details_mode == DetailsMode::Diff && key.modifiers.is_empty() =>
             {
-                app.start_delete_selected_review_comment()
+                app.start_delete_selected_review_comment(area)
             }
             KeyCode::Enter
                 if app.details_mode == DetailsMode::Conversation
@@ -1129,6 +1137,7 @@ pub(super) fn handle_mouse_with_sync(
         || app.cache_clear_dialog.is_some()
         || app.review_comment_target_prompt.is_some()
         || app.review_comment_delete_dialog.is_some()
+        || app.pending_review_discard_dialog.is_some()
     {
         return false;
     }
