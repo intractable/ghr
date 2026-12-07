@@ -23969,3 +23969,730 @@ fn notification_section(items: Vec<WorkItem>) -> SectionSnapshot {
         error: None,
     }
 }
+
+fn pending_review_comment(id: u64, line: usize, created_minute: u32) -> CommentPreview {
+    let mut pending = comment("alice", &format!("pending note {id}"), None);
+    pending.id = Some(id);
+    pending.is_mine = true;
+    pending.viewer_can_update = Some(true);
+    pending.created_at =
+        chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 7, 10, created_minute, 0).single();
+    pending.review = Some(ReviewCommentPreview {
+        commit_id: None,
+        original_commit_id: None,
+        thread_id: Some(format!("PRRT_{id}")),
+        path: "src/lib.rs".to_string(),
+        line: Some(line as u64),
+        original_line: Some(line as u64),
+        start_line: None,
+        original_start_line: None,
+        side: Some("RIGHT".to_string()),
+        start_side: None,
+        diff_hunk: None,
+        is_resolved: false,
+        is_outdated: false,
+        is_pending: true,
+        node_id: Some(format!("PRRC_{id}")),
+        viewer_can_delete: Some(true),
+    });
+    pending
+}
+
+fn posted_review_comment(id: u64, author: &str, created_minute: u32) -> CommentPreview {
+    let mut posted = pending_review_comment(id, 1, created_minute);
+    posted.author = author.to_string();
+    posted.body = format!("posted note {id}");
+    posted.is_mine = author == "alice";
+    let review = posted.review.as_mut().unwrap();
+    review.is_pending = false;
+    review.viewer_can_delete = Some(posted.is_mine);
+    posted
+}
+
+fn pending_review(review_id: u64, comment_count: usize, body: &str) -> PendingReview {
+    PendingReview {
+        review_id,
+        node_id: format!("PRR_{review_id}"),
+        body: body.to_string(),
+        comment_count,
+    }
+}
+
+fn pending_review_diff_app() -> AppState {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.show_diff();
+    app.diffs.insert(
+        "1".to_string(),
+        DiffState::Loaded(
+            parse_pull_request_diff(
+                r#"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1 @@
+-old
++new
+"#,
+            )
+            .expect("parse diff"),
+        ),
+    );
+    app
+}
+
+fn comment_fetch_result(
+    comments: Vec<CommentPreview>,
+    pending_review: Option<Option<PendingReview>>,
+) -> CommentFetchResult {
+    CommentFetchResult {
+        item_metadata: None,
+        item_reactions: None,
+        item_milestone: None,
+        comments,
+        pending_review,
+    }
+}
+
+#[test]
+fn comments_loaded_tracks_pending_review_from_github() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+
+    app.handle_msg(AppMsg::CommentsLoaded {
+        item_id: "1".to_string(),
+        comments: Ok(comment_fetch_result(
+            vec![pending_review_comment(10, 1, 0)],
+            Some(Some(pending_review(77, 1, "summary"))),
+        )),
+    });
+
+    let state = app.pending_reviews.get("1").expect("pending review");
+    assert_eq!(
+        (state.review_id, state.node_id.as_str(), state.body.as_str()),
+        (77, "PRR_77", "summary")
+    );
+    assert_eq!(state.comment_count, 1);
+
+    // A failed pending lookup keeps the review and its comments.
+    app.handle_msg(AppMsg::CommentsLoaded {
+        item_id: "1".to_string(),
+        comments: Ok(comment_fetch_result(
+            vec![posted_review_comment(5, "bob", 0)],
+            None,
+        )),
+    });
+    assert!(app.pending_reviews.contains_key("1"));
+    let ids = app
+        .current_comments()
+        .unwrap()
+        .iter()
+        .map(|comment| comment.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![Some(5), Some(10)]);
+
+    app.handle_msg(AppMsg::CommentsLoaded {
+        item_id: "1".to_string(),
+        comments: Ok(comment_fetch_result(Vec::new(), Some(None))),
+    });
+    assert!(!app.pending_reviews.contains_key("1"));
+    assert!(app.current_comments().unwrap().is_empty());
+}
+
+#[test]
+fn pending_review_refresh_replaces_pending_comments_and_keeps_selection() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            posted_review_comment(5, "bob", 0),
+            pending_review_comment(10, 1, 5),
+            posted_review_comment(6, "bob", 9),
+        ]),
+    );
+    app.selected_comment_index = 2;
+
+    app.handle_msg(AppMsg::PendingReviewLoaded {
+        item_id: "1".to_string(),
+        result: Ok(PendingReviewSnapshot {
+            review: Some(pending_review(77, 2, "")),
+            comments: vec![
+                pending_review_comment(11, 1, 1),
+                pending_review_comment(12, 1, 20),
+            ],
+        }),
+    });
+
+    let ids = app
+        .current_comments()
+        .unwrap()
+        .iter()
+        .map(|comment| comment.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![Some(5), Some(11), Some(6), Some(12)]);
+    assert_eq!(app.selected_comment_index, 2);
+    assert_eq!(app.current_selected_comment().unwrap().id, Some(6));
+    assert_eq!(app.pending_reviews.get("1").unwrap().comment_count, 2);
+    assert!(!app.pending_review_refreshing.contains("1"));
+
+    // The review was submitted or discarded elsewhere.
+    app.handle_msg(AppMsg::PendingReviewLoaded {
+        item_id: "1".to_string(),
+        result: Ok(PendingReviewSnapshot::default()),
+    });
+    let ids = app
+        .current_comments()
+        .unwrap()
+        .iter()
+        .map(|comment| comment.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![Some(5), Some(6)]);
+    assert!(!app.pending_reviews.contains_key("1"));
+    assert_eq!(app.current_selected_comment().unwrap().id, Some(6));
+}
+
+#[test]
+fn pending_review_refresh_due_follows_interval_and_pauses_for_dialogs() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let item = app.current_item().cloned().unwrap();
+    let interval = Duration::from_secs(15);
+    let start = Instant::now();
+
+    assert!(!app.pending_review_refresh_due(&item, start, interval));
+    app.details
+        .insert("1".to_string(), DetailState::Loaded(Vec::new()));
+    app.comments_refresh_requested_at
+        .insert("1".to_string(), start);
+    assert!(!app.pending_review_refresh_due(&item, start + Duration::from_secs(14), interval));
+    assert!(!app.pending_review_refresh_due(&item, start + interval, Duration::ZERO));
+
+    let due_at = start + interval;
+    assert!(app.start_pending_review_refresh_if_due(&item, due_at, interval));
+    assert!(!app.pending_review_refresh_due(&item, due_at + interval, interval));
+    app.handle_msg(AppMsg::PendingReviewLoaded {
+        item_id: "1".to_string(),
+        result: Err("offline".to_string()),
+    });
+    assert!(!app.pending_review_refresh_due(&item, due_at + Duration::from_secs(1), interval));
+    assert!(app.pending_review_refresh_due(&item, due_at + interval, interval));
+
+    app.start_new_comment_dialog();
+    assert!(!app.pending_review_refresh_due(&item, due_at + interval, interval));
+    app.comment_dialog = None;
+    app.posting_comment = true;
+    assert!(!app.pending_review_refresh_due(&item, due_at + interval, interval));
+    app.posting_comment = false;
+    app.details_refreshing.insert("1".to_string());
+    assert!(!app.pending_review_refresh_due(&item, due_at + interval, interval));
+    app.details_refreshing.remove("1");
+
+    let mut issue = item.clone();
+    issue.kind = ItemKind::Issue;
+    assert!(!app.pending_review_refresh_due(&issue, due_at + interval, interval));
+}
+
+#[test]
+fn review_comment_target_prompts_when_unset_and_remembers_choice() {
+    let mut app = pending_review_diff_app();
+
+    app.start_review_comment_dialog();
+    assert!(app.comment_dialog.is_none());
+    assert_eq!(
+        app.review_comment_target_prompt,
+        Some(ReviewCommentTargetPrompt {
+            action: ReviewCommentTargetAction::Review
+        })
+    );
+    assert_eq!(app.status, "start a pending review, or post directly?");
+
+    app.handle_review_comment_target_prompt_key(key(KeyCode::Char('p')));
+    assert!(app.review_comment_target_prompt.is_none());
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Pending)
+    );
+    assert_eq!(
+        app.review_comment_targets.get("1"),
+        Some(&ReviewCommentTarget::Pending)
+    );
+
+    app.comment_dialog = None;
+    app.start_review_comment_dialog();
+    assert!(app.review_comment_target_prompt.is_none());
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Pending)
+    );
+
+    app.comment_dialog = None;
+    app.review_comment_targets.clear();
+    app.start_review_comment_dialog();
+    app.handle_review_comment_target_prompt_key(key(KeyCode::Esc));
+    assert!(app.review_comment_target_prompt.is_none());
+    assert!(app.comment_dialog.is_none());
+    assert_eq!(app.status, "comment cancelled");
+}
+
+#[test]
+fn review_comment_target_uses_config_then_remembered_choice() {
+    let mut app = pending_review_diff_app();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut config = Config::default();
+    config.defaults.review_comment_target = Some(ReviewCommentTarget::Pending);
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('c')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Pending)
+    );
+
+    app.handle_comment_dialog_key_with_submit(ctrl_key(KeyCode::Char('t')), None, |_| {
+        panic!("toggling should not submit")
+    });
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Direct)
+    );
+    assert_eq!(app.status, "comment target: post directly");
+
+    app.comment_dialog = None;
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('c')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Direct)
+    );
+}
+
+#[test]
+fn review_comment_target_is_fixed_while_pending_review_exists() {
+    let mut app = pending_review_diff_app();
+    app.review_comment_targets
+        .insert("1".to_string(), ReviewCommentTarget::Direct);
+    app.apply_pending_review("1", Some(pending_review(77, 1, "")));
+
+    app.start_review_comment_dialog();
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Pending)
+    );
+    app.handle_comment_dialog_key_with_submit(ctrl_key(KeyCode::Char('t')), None, |_| {
+        panic!("toggling should not submit")
+    });
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Pending)
+    );
+    assert_eq!(
+        app.status,
+        "submit or discard the pending review to comment directly"
+    );
+    assert_eq!(
+        app.review_comment_targets.get("1"),
+        Some(&ReviewCommentTarget::Direct)
+    );
+
+    app.comment_dialog = None;
+    app.handle_msg(AppMsg::PendingReviewDiscarded {
+        item_id: "1".to_string(),
+        review_id: 77,
+        result: Ok(()),
+    });
+    app.message_dialog = None;
+    app.start_review_comment_dialog();
+    assert_eq!(
+        app.comment_dialog.as_ref().and_then(|dialog| dialog.target),
+        Some(ReviewCommentTarget::Direct)
+    );
+}
+
+#[test]
+fn pending_target_submits_review_comment_to_pending_review() {
+    let mut app = pending_review_diff_app();
+    app.review_comment_target_default = Some(ReviewCommentTarget::Pending);
+    app.start_review_comment_dialog();
+    app.comment_dialog.as_mut().unwrap().body.set_text("nit");
+    let mut submitted = None;
+
+    app.handle_comment_dialog_key_with_submit(ctrl_key(KeyCode::Enter), None, |pending| {
+        submitted = Some(pending.mode)
+    });
+
+    assert!(matches!(
+        submitted,
+        Some(PendingCommentMode::Review { pending: true, .. })
+    ));
+    assert_eq!(app.status, "adding comment to pending review");
+    assert_eq!(
+        app.message_dialog
+            .as_ref()
+            .map(|dialog| dialog.title.as_str()),
+        Some("Adding to Pending Review")
+    );
+}
+
+#[test]
+fn pending_target_rejects_commit_selection() {
+    let mut app = commit_diff_test_app();
+    app.review_comment_target_default = Some(ReviewCommentTarget::Pending);
+    let selection = Some(CommitSelection::Single("1111111".into()));
+    app.select_commit_selection(selection.clone());
+    app.handle_msg(AppMsg::DiffLoaded {
+        item_id: "1".to_string(),
+        selection,
+        diff: Ok(commit_test_diff()),
+    });
+    app.start_review_comment_dialog();
+    app.comment_dialog.as_mut().unwrap().body.set_text("nit");
+
+    app.handle_comment_dialog_key_with_submit(ctrl_key(KeyCode::Enter), None, |_| {
+        panic!("a pending comment on a commit selection should not submit")
+    });
+
+    assert!(app.comment_dialog.is_some());
+    assert!(!app.posting_comment);
+    assert_eq!(
+        app.status,
+        "pending review comments target the latest commit; select All commits with V"
+    );
+}
+
+#[test]
+fn pending_target_reply_carries_parent_thread() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![posted_review_comment(5, "bob", 0)]),
+    );
+    app.start_reply_to_selected_comment();
+    assert_eq!(
+        app.review_comment_target_prompt,
+        Some(ReviewCommentTargetPrompt {
+            action: ReviewCommentTargetAction::Reply
+        })
+    );
+    app.handle_review_comment_target_prompt_key(key(KeyCode::Char('p')));
+    app.comment_dialog.as_mut().unwrap().body.set_text("agreed");
+    let mut submitted = None;
+
+    app.handle_comment_dialog_key_with_submit(ctrl_key(KeyCode::Enter), None, |pending| {
+        submitted = Some(pending.mode)
+    });
+
+    let Some(PendingCommentMode::ReviewReply {
+        comment_id,
+        pending_parent: Some(parent),
+    }) = submitted
+    else {
+        panic!("expected a pending review reply");
+    };
+    assert_eq!(comment_id, 5);
+    assert_eq!(parent.thread_id.as_deref(), Some("PRRT_5"));
+    assert_eq!(app.status, "adding reply to pending review");
+}
+
+#[test]
+fn edit_pending_comment_uses_its_node_id() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![pending_review_comment(10, 1, 0)]),
+    );
+
+    app.start_edit_selected_comment_dialog();
+
+    assert_eq!(
+        app.comment_dialog.as_ref().map(|dialog| &dialog.mode),
+        Some(&CommentDialogMode::Edit {
+            comment_index: 0,
+            comment_id: 10,
+            is_review: true,
+            pending_node_id: Some("PRRC_10".to_string()),
+        })
+    );
+    assert!(!app.pending_review_refresh_due(
+        &app.current_item().cloned().unwrap(),
+        Instant::now() + Duration::from_secs(60),
+        Duration::from_secs(15),
+    ));
+}
+
+#[test]
+fn x_in_diff_confirms_and_deletes_selected_pending_comment() {
+    let mut app = pending_review_diff_app();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            posted_review_comment(5, "bob", 0),
+            pending_review_comment(10, 1, 5),
+        ]),
+    );
+    app.apply_pending_review("1", Some(pending_review(77, 1, "")));
+    app.focus = FocusTarget::Details;
+    app.selected_comment_index = 1;
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('x')),
+        &config,
+        &store,
+        &tx
+    ));
+    let dialog = app
+        .review_comment_delete_dialog
+        .as_ref()
+        .expect("delete dialog");
+    assert!(dialog.pending);
+    assert_eq!(dialog.node_id, "PRRC_10");
+    assert_eq!(dialog.location, "inline src/lib.rs:1 right");
+    assert_eq!(dialog.excerpt, "pending note 10");
+    assert_eq!(app.status, "confirm delete pending comment");
+
+    let mut deleted = None;
+    app.handle_review_comment_delete_key_with_submit(key(KeyCode::Char('y')), |dialog| {
+        deleted = Some((dialog.node_id, dialog.comment_id))
+    });
+    assert_eq!(deleted, Some(("PRRC_10".to_string(), Some(10))));
+    assert!(app.deleting_review_comment);
+    assert!(app.review_comment_delete_dialog.is_none());
+
+    app.handle_msg(AppMsg::ReviewCommentDeleted {
+        item_id: "1".to_string(),
+        comment_id: Some(10),
+        pending: true,
+        result: Ok(()),
+    });
+    assert!(!app.deleting_review_comment);
+    assert_eq!(app.status, "pending comment deleted");
+    assert_eq!(app.current_comments().unwrap().len(), 1);
+    assert_eq!(app.pending_reviews.get("1").unwrap().comment_count, 0);
+    assert!(app.comment_selection_cleared());
+}
+
+#[test]
+fn x_in_diff_warns_before_deleting_posted_comment_and_rejects_others() {
+    let mut app = pending_review_diff_app();
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            posted_review_comment(5, "bob", 0),
+            posted_review_comment(6, "alice", 1),
+        ]),
+    );
+    app.focus = FocusTarget::Details;
+
+    app.selected_comment_index = 0;
+    app.start_delete_selected_review_comment();
+    assert!(app.review_comment_delete_dialog.is_none());
+    assert_eq!(app.status, "selected comment cannot be deleted");
+
+    app.selected_comment_index = 1;
+    app.start_delete_selected_review_comment();
+    let dialog = app
+        .review_comment_delete_dialog
+        .as_ref()
+        .expect("delete dialog");
+    assert!(!dialog.pending);
+    assert_eq!(app.status, "confirm delete posted comment");
+
+    app.handle_review_comment_delete_key_with_submit(key(KeyCode::Esc), |_| {
+        panic!("cancel should not delete")
+    });
+    assert!(app.review_comment_delete_dialog.is_none());
+    assert_eq!(app.status, "delete cancelled");
+}
+
+#[test]
+fn x_in_conversation_does_not_delete_comments() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![pending_review_comment(10, 1, 0)]),
+    );
+    app.focus = FocusTarget::Details;
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('x')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert!(app.review_comment_delete_dialog.is_none());
+}
+
+#[test]
+fn pending_review_state_survives_failed_submit_and_clears_after_submit_or_discard() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![pending_review_comment(10, 1, 0)]),
+    );
+    app.apply_pending_review("1", Some(pending_review(77, 1, "")));
+
+    app.handle_msg(AppMsg::PendingReviewSubmitted {
+        item_id: "1".to_string(),
+        review_id: 77,
+        event: PullRequestReviewEvent::Comment,
+        result: Err("HTTP 422".to_string()),
+    });
+    assert!(app.pending_reviews.contains_key("1"));
+
+    app.handle_msg(AppMsg::PendingReviewSubmitted {
+        item_id: "1".to_string(),
+        review_id: 77,
+        event: PullRequestReviewEvent::Comment,
+        result: Ok(()),
+    });
+    assert!(!app.pending_reviews.contains_key("1"));
+    assert!(app.details_stale.contains("1"));
+
+    app.apply_pending_review("1", Some(pending_review(78, 1, "")));
+    app.handle_msg(AppMsg::PendingReviewDiscarded {
+        item_id: "1".to_string(),
+        review_id: 78,
+        result: Err("HTTP 500".to_string()),
+    });
+    assert!(app.pending_reviews.contains_key("1"));
+    app.handle_msg(AppMsg::PendingReviewDiscarded {
+        item_id: "1".to_string(),
+        review_id: 78,
+        result: Ok(()),
+    });
+    assert!(!app.pending_reviews.contains_key("1"));
+    assert!(app.current_comments().unwrap().is_empty());
+}
+
+#[test]
+fn fetched_pending_review_with_comments_submits_without_summary() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.apply_pending_review("1", Some(pending_review(77, 2, "")));
+    app.start_review_submit_dialog(PullRequestReviewEvent::Comment);
+    let mut submitted = None;
+
+    app.handle_review_submit_dialog_key_with_submit(
+        ctrl_key(KeyCode::Enter),
+        None,
+        |pending| submitted = Some((pending.body, pending.mode)),
+        |_item, _body| panic!("submit should not save a draft"),
+    );
+
+    assert_eq!(
+        submitted,
+        Some((String::new(), ReviewSubmitMode::Pending { review_id: 77 }))
+    );
+}
+
+#[test]
+fn ctrl_p_reuses_fetched_pending_review() {
+    assert_eq!(review_draft_save_plan(None), ReviewDraftSave::Create);
+    let empty = PendingReviewState::from_github(pending_review(77, 1, ""));
+    assert_eq!(
+        review_draft_save_plan(Some(&empty)),
+        ReviewDraftSave::KeepSummary
+    );
+    let with_body = PendingReviewState::from_github(pending_review(77, 1, "old"));
+    assert_eq!(
+        review_draft_save_plan(Some(&with_body)),
+        ReviewDraftSave::UpdateSummary
+    );
+
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.apply_pending_review("1", Some(pending_review(77, 1, "")));
+    app.start_review_submit_dialog(PullRequestReviewEvent::Comment);
+    app.review_submit_dialog
+        .as_mut()
+        .unwrap()
+        .body
+        .set_text("overall fine");
+    let mut saved = None;
+    app.handle_review_submit_dialog_key_with_submit(
+        ctrl_key(KeyCode::Char('p')),
+        None,
+        |_pending| panic!("Ctrl+P should not submit"),
+        |item, body| saved = Some((item.id, body)),
+    );
+    assert_eq!(saved, Some(("1".to_string(), "overall fine".to_string())));
+    assert_eq!(app.status, "saving pending review summary");
+
+    let mut kept = app.pending_reviews.get("1").cloned().unwrap();
+    kept.unsaved_summary = Some("overall fine".to_string());
+    app.handle_msg(AppMsg::ReviewDraftCreated {
+        item_id: "1".to_string(),
+        save: ReviewDraftSave::KeepSummary,
+        result: Ok(kept),
+    });
+    assert_eq!(app.status, "pending review summary kept for submit");
+
+    // A refresh of the same review keeps the summary GitHub could not store.
+    app.apply_pending_review("1", Some(pending_review(77, 2, "")));
+    app.message_dialog = None;
+    app.start_review_submit_dialog(PullRequestReviewEvent::Comment);
+    assert_eq!(
+        app.review_submit_dialog.as_ref().unwrap().body,
+        "overall fine"
+    );
+    app.apply_pending_review("1", Some(pending_review(78, 0, "")));
+    assert_eq!(app.pending_reviews.get("1").unwrap().unsaved_summary, None);
+}
+
+#[test]
+fn pending_review_renders_in_diff_and_conversation() {
+    let mut app = pending_review_diff_app();
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![pending_review_comment(10, 1, 0)]),
+    );
+    app.apply_pending_review("1", Some(pending_review(77, 1, "summary text")));
+
+    let diff_lines = build_diff_document(&app, 120)
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert!(
+        diff_lines
+            .iter()
+            .any(|line| line == "pending review: 1 comment  s submit  Ctrl+D discard"),
+        "{diff_lines:#?}"
+    );
+    assert!(
+        diff_lines
+            .iter()
+            .any(|line| line.contains("📝") && line.contains("alice") && line.contains("pending")),
+        "{diff_lines:#?}"
+    );
+
+    app.show_conversation();
+    let conversation = build_details_document(&app, 120)
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert!(
+        conversation
+            .iter()
+            .any(|line| line.contains("inline src/lib.rs:1 right  pending")),
+        "{conversation:#?}"
+    );
+    let summary = conversation
+        .iter()
+        .position(|line| line == "pending review: 1 comment  s submit  Ctrl+D discard")
+        .expect("pending review entry");
+    assert!(conversation[summary + 1].contains("summary text"));
+}

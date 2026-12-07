@@ -9483,4 +9483,632 @@ mod tests {
             ]
         );
     }
+
+    const PENDING_REVIEW_THREADS_PAGE: &str = r#"
+    {
+      "data": {
+        "repository": {
+          "pullRequest": {
+            "reviews": {
+              "nodes": [
+                {
+                  "id": "PRR_pending",
+                  "databaseId": 77,
+                  "body": "",
+                  "comments": { "totalCount": 4 }
+                }
+              ]
+            },
+            "reviewThreads": {
+              "pageInfo": { "hasNextPage": false, "endCursor": "cursor-9" },
+              "nodes": [
+                {
+                  "id": "PRRT_single",
+                  "isResolved": false,
+                  "isOutdated": false,
+                  "path": "src/lib.rs",
+                  "line": 28,
+                  "startLine": 28,
+                  "originalLine": 28,
+                  "originalStartLine": 28,
+                  "diffSide": "RIGHT",
+                  "startDiffSide": null,
+                  "subjectType": "LINE",
+                  "comments": {
+                    "nodes": [
+                      {
+                        "id": "PRRC_single",
+                        "databaseId": 101,
+                        "viewerCanUpdate": true,
+                        "viewerCanDelete": true,
+                        "state": "PENDING",
+                        "body": "single line note",
+                        "url": "https://github.com/owner/repo/pull/1#discussion_r101",
+                        "createdAt": "2026-12-07T10:00:00Z",
+                        "updatedAt": "2026-12-07T10:00:00Z",
+                        "author": { "login": "alice" },
+                        "replyTo": null,
+                        "diffHunk": "@@ -1,2 +1,3 @@",
+                        "commit": { "oid": "head-sha" },
+                        "originalCommit": { "oid": "head-sha" }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "PRRT_range",
+                  "isResolved": false,
+                  "isOutdated": false,
+                  "path": "src/old.rs",
+                  "line": 4,
+                  "startLine": 3,
+                  "originalLine": 4,
+                  "originalStartLine": 3,
+                  "diffSide": "LEFT",
+                  "startDiffSide": "LEFT",
+                  "subjectType": "LINE",
+                  "comments": {
+                    "nodes": [
+                      {
+                        "id": "PRRC_range",
+                        "databaseId": 102,
+                        "viewerCanUpdate": true,
+                        "viewerCanDelete": true,
+                        "state": "PENDING",
+                        "body": "range note",
+                        "createdAt": "2026-12-07T10:01:00Z",
+                        "updatedAt": "2026-12-07T10:01:00Z",
+                        "author": { "login": "alice" }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "PRRT_file",
+                  "isResolved": false,
+                  "isOutdated": false,
+                  "path": "src/old.rs",
+                  "line": 1,
+                  "startLine": null,
+                  "originalLine": 1,
+                  "originalStartLine": null,
+                  "diffSide": "RIGHT",
+                  "startDiffSide": null,
+                  "subjectType": "FILE",
+                  "comments": {
+                    "nodes": [
+                      {
+                        "id": "PRRC_file",
+                        "databaseId": 103,
+                        "viewerCanDelete": true,
+                        "state": "PENDING",
+                        "body": "file note",
+                        "createdAt": "2026-12-07T10:02:00Z"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "PRRT_posted",
+                  "isResolved": true,
+                  "isOutdated": false,
+                  "path": "src/lib.rs",
+                  "line": 9,
+                  "startLine": null,
+                  "originalLine": 9,
+                  "originalStartLine": null,
+                  "diffSide": "RIGHT",
+                  "startDiffSide": null,
+                  "subjectType": "LINE",
+                  "comments": {
+                    "nodes": [
+                      {
+                        "id": "PRRC_posted",
+                        "databaseId": 90,
+                        "viewerCanUpdate": false,
+                        "viewerCanDelete": false,
+                        "state": "SUBMITTED",
+                        "body": "posted by bob",
+                        "createdAt": "2026-12-06T09:00:00Z",
+                        "author": { "login": "bob" }
+                      },
+                      {
+                        "id": "PRRC_reply",
+                        "databaseId": 104,
+                        "viewerCanUpdate": true,
+                        "viewerCanDelete": true,
+                        "state": "PENDING",
+                        "body": "pending reply",
+                        "createdAt": "2026-12-07T09:30:00Z",
+                        "author": { "login": "alice" },
+                        "replyTo": { "databaseId": 90 }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+    "#;
+
+    #[test]
+    fn review_threads_page_parses_pending_review_and_comments() {
+        let page =
+            parse_pull_request_review_threads_page(PENDING_REVIEW_THREADS_PAGE, "owner/repo", 1)
+                .unwrap();
+
+        assert!(!page.has_next_page);
+        assert_eq!(page.end_cursor.as_deref(), Some("cursor-9"));
+        assert_eq!(
+            page.pending_review,
+            Some(PendingReview {
+                review_id: 77,
+                node_id: "PRR_pending".to_string(),
+                body: String::new(),
+                comment_count: 4,
+            })
+        );
+        let ids = page
+            .pending_comments
+            .iter()
+            .map(|comment| comment.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![Some(101), Some(102), Some(104)]);
+        assert!(
+            page.pending_comments
+                .iter()
+                .all(|comment| { comment.is_mine && comment.is_pending_review_comment() })
+        );
+
+        let single = page.pending_comments[0].review.as_ref().unwrap();
+        assert_eq!(single.path, "src/lib.rs");
+        assert_eq!(single.line, Some(28));
+        assert_eq!(single.side.as_deref(), Some("RIGHT"));
+        assert_eq!(single.start_line, None);
+        assert_eq!(single.start_side, None);
+        assert_eq!(single.original_start_line, None);
+        assert_eq!(single.node_id.as_deref(), Some("PRRC_single"));
+        assert_eq!(single.viewer_can_delete, Some(true));
+        assert_eq!(single.thread_id.as_deref(), Some("PRRT_single"));
+        assert_eq!(single.commit_id.as_deref(), Some("head-sha"));
+        assert_eq!(single.diff_hunk.as_deref(), Some("@@ -1,2 +1,3 @@"));
+
+        let range = page.pending_comments[1].review.as_ref().unwrap();
+        assert_eq!(range.line, Some(4));
+        assert_eq!(range.start_line, Some(3));
+        assert_eq!(range.side.as_deref(), Some("LEFT"));
+        assert_eq!(range.start_side.as_deref(), Some("LEFT"));
+
+        let reply = &page.pending_comments[2];
+        assert_eq!(reply.parent_id, Some(90));
+        assert!(reply.review.as_ref().unwrap().is_resolved);
+
+        // The file-level thread keeps its state but is not shown as a line comment.
+        assert!(page.states.contains_key(&103));
+        assert_eq!(
+            page.states.get(&90),
+            Some(&ReviewThreadState {
+                thread_id: Some("PRRT_posted".to_string()),
+                is_resolved: true,
+                is_outdated: false,
+                viewer_can_update: Some(false),
+                viewer_can_delete: Some(false),
+            })
+        );
+    }
+
+    #[test]
+    fn review_threads_page_without_pending_review() {
+        let output = r#"
+        {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "reviews": { "nodes": [] },
+                "reviewThreads": {
+                  "pageInfo": { "hasNextPage": true, "endCursor": "cursor-2" },
+                  "nodes": []
+                }
+              }
+            }
+          }
+        }
+        "#;
+
+        let page = parse_pull_request_review_threads_page(output, "owner/repo", 1).unwrap();
+
+        assert_eq!(page.pending_review, None);
+        assert!(page.pending_comments.is_empty());
+        assert!(page.has_next_page);
+        assert_eq!(page.end_cursor.as_deref(), Some("cursor-2"));
+    }
+
+    #[test]
+    fn review_threads_args_page_with_cursor() {
+        let first = pull_request_review_threads_args("owner", "repo", 7, None);
+        assert_eq!(first[0..2], ["api", "graphql"]);
+        assert!(first[3].contains("reviews(states: PENDING, first: 1)"));
+        assert!(first[3].contains("viewerCanDelete"));
+        assert_eq!(
+            first[4..],
+            ["-F", "owner=owner", "-F", "name=repo", "-F", "number=7"]
+        );
+
+        let next = pull_request_review_threads_args("owner", "repo", 7, Some("cursor-2"));
+        assert_eq!(next[next.len() - 2..], ["-F", "cursor=cursor-2"]);
+    }
+
+    fn review_target<'a>(
+        start_line: Option<usize>,
+        start_side: Option<&'a str>,
+    ) -> PullRequestReviewCommentTarget<'a> {
+        PullRequestReviewCommentTarget {
+            commit_id: None,
+            path: "src/lib.rs",
+            line: 12,
+            side: "RIGHT",
+            start_line,
+            start_side,
+        }
+    }
+
+    #[test]
+    fn add_pending_review_thread_args_cover_single_lines_and_ranges() {
+        let single = add_pull_request_review_thread_args("PR_1", review_target(None, None), "@nit");
+        assert_eq!(
+            single[2..],
+            [
+                "-f".to_string(),
+                format!("query={ADD_PULL_REQUEST_REVIEW_THREAD_MUTATION}"),
+                "-f".to_string(),
+                "pullRequestId=PR_1".to_string(),
+                "-f".to_string(),
+                "path=src/lib.rs".to_string(),
+                "-f".to_string(),
+                "body=@nit".to_string(),
+                "-f".to_string(),
+                "side=RIGHT".to_string(),
+                "-F".to_string(),
+                "line=12".to_string(),
+            ]
+        );
+
+        let range = add_pull_request_review_thread_args(
+            "PR_1",
+            review_target(Some(10), Some("LEFT")),
+            "range",
+        );
+        assert_eq!(
+            range[4..],
+            [
+                "-f",
+                "pullRequestId=PR_1",
+                "-f",
+                "path=src/lib.rs",
+                "-f",
+                "body=range",
+                "-f",
+                "side=RIGHT",
+                "-f",
+                "startSide=LEFT",
+                "-F",
+                "line=12",
+                "-F",
+                "startLine=10",
+            ]
+        );
+    }
+
+    #[test]
+    fn pending_review_mutation_args() {
+        assert_eq!(
+            add_pull_request_review_thread_reply_args("PRR_1", "PRRT_1", "same here")[2..],
+            [
+                "-f".to_string(),
+                format!("query={ADD_PULL_REQUEST_REVIEW_THREAD_REPLY_MUTATION}"),
+                "-f".to_string(),
+                "pullRequestReviewId=PRR_1".to_string(),
+                "-f".to_string(),
+                "threadId=PRRT_1".to_string(),
+                "-f".to_string(),
+                "body=same here".to_string(),
+            ]
+        );
+        assert_eq!(
+            pull_request_review_ids_args("owner", "repo", 7)[4..],
+            ["-f", "owner=owner", "-f", "name=repo", "-F", "number=7"]
+        );
+        assert_eq!(
+            add_pending_pull_request_review_args("PR_1")[2..],
+            [
+                "-f".to_string(),
+                format!("query={ADD_PENDING_PULL_REQUEST_REVIEW_MUTATION}"),
+                "-f".to_string(),
+                "pullRequestId=PR_1".to_string(),
+            ]
+        );
+        assert_eq!(
+            update_pending_review_comment_args("PRRC_1", "edited")[2..],
+            [
+                "-f".to_string(),
+                format!("query={UPDATE_PULL_REQUEST_REVIEW_COMMENT_MUTATION}"),
+                "-f".to_string(),
+                "id=PRRC_1".to_string(),
+                "-f".to_string(),
+                "body=edited".to_string(),
+            ]
+        );
+        assert_eq!(
+            delete_pull_request_review_comment_args("PRRC_1")[2..],
+            [
+                "-f".to_string(),
+                format!("query={DELETE_PULL_REQUEST_REVIEW_COMMENT_MUTATION}"),
+                "-f".to_string(),
+                "id=PRRC_1".to_string(),
+            ]
+        );
+        assert_eq!(
+            update_pending_pull_request_review_args("PRR_1", "summary")[2..],
+            [
+                "-f".to_string(),
+                format!("query={UPDATE_PULL_REQUEST_REVIEW_MUTATION}"),
+                "-f".to_string(),
+                "id=PRR_1".to_string(),
+                "-f".to_string(),
+                "body=summary".to_string(),
+            ]
+        );
+        assert!(UPDATE_PULL_REQUEST_REVIEW_COMMENT_MUTATION.contains("pullRequestReviewCommentId"));
+        assert!(
+            DELETE_PULL_REQUEST_REVIEW_COMMENT_MUTATION.contains("deletePullRequestReviewComment")
+        );
+        assert!(UPDATE_PULL_REQUEST_REVIEW_MUTATION.contains("updatePullRequestReview("));
+    }
+
+    #[test]
+    fn review_ids_parse_pull_request_and_pending_review() {
+        let with_pending = r#"{"data":{"repository":{"pullRequest":{"id":"PR_1","reviews":{"nodes":[{"id":"PRR_1"}]}}}}}"#;
+        let without =
+            r#"{"data":{"repository":{"pullRequest":{"id":"PR_1","reviews":{"nodes":[]}}}}}"#;
+
+        assert_eq!(
+            parse_pull_request_review_ids(with_pending, "owner/repo", 1).unwrap(),
+            ("PR_1".to_string(), Some("PRR_1".to_string()))
+        );
+        assert_eq!(
+            parse_pull_request_review_ids(without, "owner/repo", 1).unwrap(),
+            ("PR_1".to_string(), None)
+        );
+        assert_eq!(
+            parse_added_pending_review_id(
+                r#"{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_2"}}}}"#
+            )
+            .unwrap(),
+            "PRR_2"
+        );
+    }
+
+    #[test]
+    fn added_pending_review_thread_parses_comment_and_rejects_null_thread() {
+        let output = r#"
+        {
+          "data": {
+            "addPullRequestReviewThread": {
+              "thread": {
+                "id": "PRRT_new",
+                "isResolved": false,
+                "isOutdated": false,
+                "path": "src/lib.rs",
+                "line": 12,
+                "startLine": 12,
+                "originalLine": 12,
+                "originalStartLine": 12,
+                "diffSide": "RIGHT",
+                "startDiffSide": null,
+                "subjectType": "LINE",
+                "comments": {
+                  "nodes": [
+                    {
+                      "id": "PRRC_new",
+                      "databaseId": 200,
+                      "viewerCanUpdate": true,
+                      "viewerCanDelete": true,
+                      "state": "PENDING",
+                      "body": "new note",
+                      "createdAt": "2026-12-07T10:00:00Z",
+                      "author": { "login": "alice" }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+        "#;
+
+        let comment = parse_added_pending_review_thread(output, review_target(None, None)).unwrap();
+        let review = comment.review.as_ref().unwrap();
+        assert_eq!(comment.id, Some(200));
+        assert!(review.is_pending);
+        assert_eq!(review.thread_id.as_deref(), Some("PRRT_new"));
+        assert_eq!(review.start_line, None);
+
+        let error = parse_added_pending_review_thread(
+            r#"{"data":{"addPullRequestReviewThread":{"thread":null}}}"#,
+            review_target(None, None),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "GitHub could not place a comment on src/lib.rs:12 RIGHT"
+        );
+    }
+
+    #[test]
+    fn added_pending_review_reply_takes_position_from_parent() {
+        let parent = ReviewCommentPreview {
+            commit_id: Some("head-sha".to_string()),
+            original_commit_id: Some("head-sha".to_string()),
+            thread_id: Some("PRRT_1".to_string()),
+            path: "src/old.rs".to_string(),
+            line: Some(4),
+            original_line: Some(4),
+            start_line: Some(3),
+            original_start_line: Some(3),
+            side: Some("LEFT".to_string()),
+            start_side: Some("LEFT".to_string()),
+            diff_hunk: None,
+            is_resolved: false,
+            is_outdated: false,
+            is_pending: false,
+            node_id: Some("PRRC_parent".to_string()),
+            viewer_can_delete: Some(false),
+        };
+        let output = r#"
+        {
+          "data": {
+            "addPullRequestReviewThreadReply": {
+              "comment": {
+                "id": "PRRC_reply",
+                "databaseId": 300,
+                "viewerCanUpdate": true,
+                "viewerCanDelete": true,
+                "body": "agreed",
+                "createdAt": "2026-12-07T11:00:00Z",
+                "author": { "login": "alice" },
+                "replyTo": { "databaseId": 299 }
+              }
+            }
+          }
+        }
+        "#;
+
+        let reply = parse_added_pending_review_reply(output, &parent).unwrap();
+        let review = reply.review.as_ref().unwrap();
+        assert_eq!(reply.parent_id, Some(299));
+        assert_eq!(review.path, "src/old.rs");
+        assert_eq!((review.line, review.start_line), (Some(4), Some(3)));
+        assert_eq!(review.side.as_deref(), Some("LEFT"));
+        assert!(review.is_pending);
+        assert_eq!(review.node_id.as_deref(), Some("PRRC_reply"));
+    }
+
+    /// Writes to intractable/ghr-sandbox PR #1 and restores it.
+    /// Run with `GHR_SANDBOX_TESTS=1 cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore = "writes to the GitHub sandbox repository"]
+    async fn sandbox_pending_review_round_trip() {
+        if std::env::var("GHR_SANDBOX_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        const REPO: &str = "intractable/ghr-sandbox";
+        const NUMBER: u64 = 1;
+        let before = fetch_pull_request_pending_review(REPO, NUMBER)
+            .await
+            .unwrap();
+        assert!(
+            before.review.is_none(),
+            "sandbox PR #1 already has a pending review"
+        );
+
+        // A reply with no pending review must start one instead of posting directly.
+        let posted = post_pull_request_review_comment(
+            REPO,
+            NUMBER,
+            review_target_on(32, None),
+            "[ghr sandbox test] posted",
+        )
+        .await
+        .unwrap();
+        let posted_node = posted.review.as_ref().unwrap().node_id.clone().unwrap();
+        let comments = fetch_pull_request_comments(REPO, NUMBER).await.unwrap();
+        let parent = comments
+            .comments
+            .iter()
+            .find(|comment| comment.id == posted.id)
+            .and_then(|comment| comment.review.clone())
+            .unwrap();
+        let reply = add_pending_pull_request_review_reply(
+            REPO,
+            NUMBER,
+            &parent,
+            "[ghr sandbox test] reply",
+        )
+        .await
+        .unwrap();
+        assert!(reply.is_pending_review_comment());
+
+        let thread = add_pending_pull_request_review_comment(
+            REPO,
+            NUMBER,
+            review_target_on(34, Some(33)),
+            "[ghr sandbox test] range",
+        )
+        .await
+        .unwrap();
+        let thread_node = thread.review.as_ref().unwrap().node_id.clone().unwrap();
+        edit_pending_pull_request_review_comment(&thread_node, "[ghr sandbox test] edited")
+            .await
+            .unwrap();
+
+        let during = fetch_pull_request_pending_review(REPO, NUMBER)
+            .await
+            .unwrap();
+        let review = during.review.clone().unwrap();
+        assert_eq!(review.comment_count, 2);
+        let range = during
+            .comments
+            .iter()
+            .find(|comment| comment.id == thread.id)
+            .unwrap();
+        assert_eq!(range.body, "[ghr sandbox test] edited");
+        let range_review = range.review.as_ref().unwrap();
+        assert_eq!(
+            (range_review.line, range_review.start_line),
+            (Some(34), Some(33))
+        );
+        assert_eq!(range_review.side.as_deref(), Some("RIGHT"));
+        // GitHub refuses to edit a pending review whose summary is empty.
+        assert!(
+            update_pending_pull_request_review(&review.node_id, "summary")
+                .await
+                .is_err()
+        );
+
+        delete_pull_request_review_comment(&thread_node)
+            .await
+            .unwrap();
+        discard_pending_pull_request_review(REPO, NUMBER, review.review_id)
+            .await
+            .unwrap();
+        delete_pull_request_review_comment(&posted_node)
+            .await
+            .unwrap();
+
+        let after = fetch_pull_request_comments(REPO, NUMBER).await.unwrap();
+        assert_eq!(after.pending_review, Some(None));
+        assert!(
+            after
+                .comments
+                .iter()
+                .all(|comment| comment.review.is_none())
+        );
+    }
+
+    fn review_target_on(
+        line: usize,
+        start_line: Option<usize>,
+    ) -> PullRequestReviewCommentTarget<'static> {
+        PullRequestReviewCommentTarget {
+            commit_id: None,
+            path: "src/Ledger/Account.hs",
+            line,
+            side: "RIGHT",
+            start_line,
+            start_side: start_line.map(|_| "RIGHT"),
+        }
+    }
 }
