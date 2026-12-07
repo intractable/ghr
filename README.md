@@ -368,7 +368,7 @@ Set `theme` to `"auto"`, `"dark"`, or `"light"` to switch the base TUI palette. 
 
 Set `log_level` to `trace`, `debug`, `info`, `warn`, or `error`. In `debug` mode, direct GitHub API and `gh` / `gh api` requests plus UI focus/view changes and mouse clicks are written to `~/.ghr/ghr.log`. Failed API requests, failed `gh` executions, and non-zero `gh` results are logged at `error` level, so they are visible with the default `info` log level. The `Log` command also keeps an in-memory list of recent direct API and `gh` calls for the current session, including response errors and GitHub rate-limit failures. `RUST_LOG` still overrides this config value when it is set.
 
-Set `diff_layout` to `"unified"` or `"side-by-side"` to choose how PR diffs open; `w` switches layouts for the session. Side-by-side shows removed lines on the left and added lines on the right, and needs a Details pane at least `diff_side_by_side_min_width` columns wide (default 120); narrower panes show the unified layout. Review lines keep the same order in both layouts, so `j`/`k` walk a change block's removed lines before its added lines.
+Set `diff_layout` to `"unified"` or `"side-by-side"` to choose how PR diffs open; `w` switches layouts for the session. Side-by-side shows removed lines on the left and added lines on the right, and needs a Details pane at least `diff_side_by_side_min_width` columns wide (default 120); narrower panes show the unified layout. Review lines keep the same order in both layouts, so `j`/`k` move through a change block's removed lines before its added lines.
 
 `pr_per_page` and `issue_per_page` control the page size used for PR and issue search sections. Use `[` and `]` in the list to load adjacent GitHub result pages.
 

@@ -2132,7 +2132,7 @@ pub(super) enum DiffSideBySideRow<'a> {
 }
 
 /// Pairs each run of removed lines with the run of added lines that follows it, so a change
-/// block reads row by row while review indices stay in unified order.
+/// block is shown row by row while review indices stay in unified order.
 pub(super) fn diff_side_by_side_rows(file: &DiffFile) -> Vec<DiffSideBySideRow<'_>> {
     let mut rows = Vec::new();
     let mut review_index = 0;
