@@ -10,6 +10,7 @@ const BLOCK_COPY_BUTTON_LABEL: &str = "copy";
 const INLINE_COMMENT_MARKER: &str = "💬 ";
 const INLINE_COMMENT_MULTIPLE_MARKER: &str = "💬* ";
 const DIFF_TAB_WIDTH: usize = 4;
+const DIFF_SIDE_BY_SIDE_SEPARATOR: &str = " │ ";
 
 #[derive(Debug, Clone)]
 pub(super) struct DetailsDocument {
@@ -77,17 +78,17 @@ impl DetailsDocument {
             .is_some_and(|description| description.contains(line))
     }
 
-    pub(super) fn diff_line_at(&self, line: usize) -> Option<usize> {
+    pub(super) fn diff_line_at(&self, line: usize, column: u16) -> Option<usize> {
         self.diff_lines
             .iter()
-            .find(|diff_line| diff_line.line == line)
+            .find(|diff_line| diff_line.line == line && column_in_span(column, diff_line.columns))
             .map(|diff_line| diff_line.review_index)
     }
 
-    pub(super) fn inline_comment_marker_at(&self, line: usize) -> Option<&[usize]> {
+    pub(super) fn inline_comment_marker_at(&self, line: usize, column: u16) -> Option<&[usize]> {
         self.inline_comment_markers
             .iter()
-            .find(|marker| marker.line == line)
+            .find(|marker| marker.line == line && column_in_span(column, marker.columns))
             .map(|marker| marker.comment_indices.as_slice())
     }
 }
@@ -171,16 +172,26 @@ pub(super) struct CommentRenderOptions {
     pub(super) new_since_last_read: bool,
 }
 
+/// Start and end (exclusive) columns of one cell in a side-by-side diff row.
+pub(super) type ColumnSpan = (u16, u16);
+
+fn column_in_span(column: u16, span: Option<ColumnSpan>) -> bool {
+    span.is_none_or(|(start, end)| column >= start && column < end)
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DiffLineRegion {
     pub(super) line: usize,
     pub(super) review_index: usize,
+    /// `None` when the review index owns the whole line.
+    pub(super) columns: Option<ColumnSpan>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct DiffInlineCommentMarkerRegion {
     pub(super) line: usize,
     pub(super) comment_indices: Vec<usize>,
+    pub(super) columns: Option<ColumnSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,6 +323,15 @@ pub(super) struct DiffRenderContext<'a> {
     selected_range: Option<(usize, usize)>,
     file_link_base: Option<DiffFileLinkBase>,
     show_thread_markers: bool,
+    layout: DiffLayout,
+}
+
+impl DiffRenderContext<'_> {
+    fn is_line_selected(&self, review_index: Option<usize>) -> bool {
+        review_index.is_some_and(|index| {
+            index == self.selected_line || index_in_range(index, self.selected_range)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -566,16 +586,26 @@ impl DetailsBuilder {
     }
 
     fn mark_diff_line(&mut self, review_index: usize, selected: bool) {
+        self.mark_diff_cell(review_index, selected, None);
+    }
+
+    fn mark_diff_cell(&mut self, review_index: usize, selected: bool, columns: Option<ColumnSpan>) {
         let line = self.document.lines.len();
-        self.document
-            .diff_lines
-            .push(DiffLineRegion { line, review_index });
+        self.document.diff_lines.push(DiffLineRegion {
+            line,
+            review_index,
+            columns,
+        });
         if selected {
             self.document.selected_diff_line = Some(line);
         }
     }
 
-    fn mark_inline_comment_marker(&mut self, comment_indices: Vec<usize>) {
+    fn mark_inline_comment_marker(
+        &mut self,
+        comment_indices: Vec<usize>,
+        columns: Option<ColumnSpan>,
+    ) {
         if comment_indices.is_empty() {
             return;
         }
@@ -585,6 +615,7 @@ impl DetailsBuilder {
             .push(DiffInlineCommentMarkerRegion {
                 line,
                 comment_indices,
+                columns,
             });
     }
 
@@ -1741,6 +1772,7 @@ pub(super) fn build_diff_document(app: &AppState, width: u16) -> DetailsDocument
                         })
                         .or_else(|| diff_file_link_base(item, app.action_hints.get(&item.id))),
                     show_thread_markers: app.mouse_capture_enabled,
+                    layout: app.diff_layout_for_width(width),
                 },
             );
         }
@@ -1973,7 +2005,6 @@ pub(super) fn push_diff(
         .comments
         .map(diff_inline_comment_map)
         .unwrap_or_default();
-    let empty_entries: Vec<CommentDisplayEntry> = Vec::new();
     let mut rendered_inline_comment_indices = HashSet::new();
 
     builder.push_line(vec![DetailSegment::styled(
@@ -1996,6 +2027,49 @@ pub(super) fn push_diff(
             diff_metadata_style(),
         )]);
     }
+    match context.layout {
+        DiffLayout::Unified => push_diff_unified(
+            builder,
+            file,
+            &context,
+            &inline_comment_map,
+            &mut rendered_inline_comment_indices,
+            gutter_widths,
+        ),
+        DiffLayout::SideBySide => push_diff_side_by_side(
+            builder,
+            file,
+            &context,
+            &inline_comment_map,
+            &mut rendered_inline_comment_indices,
+            gutter_widths,
+        ),
+    }
+    if context.diff_inline_comments_visible
+        && let Some(comments) = context.comments
+    {
+        let unplaced_entries =
+            diff_unplaced_review_comment_entries(comments, file, &rendered_inline_comment_indices);
+        if !unplaced_entries.is_empty() {
+            builder.push_blank();
+            builder.push_line(vec![DetailSegment::styled(
+                "Resolved/outdated comments not attached to a current diff line",
+                diff_metadata_style(),
+            )]);
+            push_diff_inline_comments(builder, &unplaced_entries, &context, None);
+        }
+    }
+}
+
+fn push_diff_unified(
+    builder: &mut DetailsBuilder,
+    file: &DiffFile,
+    context: &DiffRenderContext<'_>,
+    inline_comment_map: &HashMap<DiffInlineCommentKey, Vec<CommentDisplayEntry>>,
+    rendered_inline_comment_indices: &mut HashSet<usize>,
+    gutter_widths: DiffGutterWidths,
+) {
+    let empty_entries: Vec<CommentDisplayEntry> = Vec::new();
     let mut review_index = 0;
     for hunk in &file.hunks {
         builder.push_line(vec![DetailSegment::styled(
@@ -2020,45 +2094,284 @@ pub(super) fn push_diff(
             if inline_summary.count > 0 {
                 builder.mark_inline_comment_marker(
                     inline_entries.iter().map(|entry| entry.index).collect(),
+                    None,
                 );
             }
             push_diff_line(
                 builder,
                 line,
                 line_review_index,
-                line_review_index.is_some_and(|index| {
-                    index == context.selected_line || index_in_range(index, context.selected_range)
-                }),
+                context.is_line_selected(line_review_index),
                 inline_summary,
                 gutter_widths,
             );
-            if context.comments.is_some() {
-                if context.diff_inline_comments_visible {
-                    push_diff_inline_comments(builder, inline_entries, &context);
-                } else if let Some(revealed) = context.revealed_diff_inline_comments {
-                    let revealed_entries = inline_entries
-                        .iter()
-                        .filter(|entry| revealed.contains(&entry.index))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    push_diff_inline_comments(builder, &revealed_entries, &context);
+            push_diff_line_inline_comments(builder, inline_entries, context, None);
+        }
+    }
+}
+
+/// One cell of a side-by-side row: the line it shows and the review index the unified layout
+/// gives that line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DiffSideBySideCell<'a> {
+    pub(super) line: &'a DiffLine,
+    pub(super) review_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiffSideBySideRow<'a> {
+    HunkHeader(&'a str),
+    Metadata(&'a DiffLine),
+    /// A context line shows in both columns and keeps one review index.
+    Context(DiffSideBySideCell<'a>),
+    /// Removed line on the left, added line on the right; either may be blank.
+    Change {
+        left: Option<DiffSideBySideCell<'a>>,
+        right: Option<DiffSideBySideCell<'a>>,
+    },
+}
+
+/// Pairs each run of removed lines with the run of added lines that follows it, so a change
+/// block is shown row by row while review indices stay in unified order.
+pub(super) fn diff_side_by_side_rows(file: &DiffFile) -> Vec<DiffSideBySideRow<'_>> {
+    let mut rows = Vec::new();
+    let mut review_index = 0;
+    for hunk in &file.hunks {
+        rows.push(DiffSideBySideRow::HunkHeader(&hunk.header));
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        for line in &hunk.lines {
+            let cell = DiffSideBySideCell {
+                line,
+                review_index: diff_review_target(file, line).map(|_| {
+                    let index = review_index;
+                    review_index += 1;
+                    index
+                }),
+            };
+            match line.kind {
+                DiffLineKind::Removed => {
+                    if !added.is_empty() {
+                        push_diff_change_rows(&mut rows, &mut removed, &mut added);
+                    }
+                    removed.push(cell);
+                }
+                DiffLineKind::Added => added.push(cell),
+                DiffLineKind::Context => {
+                    push_diff_change_rows(&mut rows, &mut removed, &mut added);
+                    rows.push(DiffSideBySideRow::Context(cell));
+                }
+                DiffLineKind::Metadata => {
+                    push_diff_change_rows(&mut rows, &mut removed, &mut added);
+                    rows.push(DiffSideBySideRow::Metadata(line));
                 }
             }
         }
+        push_diff_change_rows(&mut rows, &mut removed, &mut added);
     }
-    if context.diff_inline_comments_visible
-        && let Some(comments) = context.comments
-    {
-        let unplaced_entries =
-            diff_unplaced_review_comment_entries(comments, file, &rendered_inline_comment_indices);
-        if !unplaced_entries.is_empty() {
-            builder.push_blank();
-            builder.push_line(vec![DetailSegment::styled(
-                "Resolved/outdated comments not attached to a current diff line",
-                diff_metadata_style(),
-            )]);
-            push_diff_inline_comments(builder, &unplaced_entries, &context);
+    rows
+}
+
+fn push_diff_change_rows<'a>(
+    rows: &mut Vec<DiffSideBySideRow<'a>>,
+    removed: &mut Vec<DiffSideBySideCell<'a>>,
+    added: &mut Vec<DiffSideBySideCell<'a>>,
+) {
+    for index in 0..removed.len().max(added.len()) {
+        rows.push(DiffSideBySideRow::Change {
+            left: removed.get(index).copied(),
+            right: added.get(index).copied(),
+        });
+    }
+    removed.clear();
+    added.clear();
+}
+
+fn push_diff_side_by_side(
+    builder: &mut DetailsBuilder,
+    file: &DiffFile,
+    context: &DiffRenderContext<'_>,
+    inline_comment_map: &HashMap<DiffInlineCommentKey, Vec<CommentDisplayEntry>>,
+    rendered_inline_comment_indices: &mut HashSet<usize>,
+    gutter_widths: DiffGutterWidths,
+) {
+    let separator_width = display_width(DIFF_SIDE_BY_SIDE_SEPARATOR);
+    let left_width = builder.width.saturating_sub(separator_width) / 2;
+    let right_width = builder
+        .width
+        .saturating_sub(separator_width)
+        .saturating_sub(left_width);
+    // The split falls on the separator rule so the two spans cover the whole row.
+    let split_column = u16::try_from(left_width + 1).unwrap_or(u16::MAX);
+    let left_span = (0, split_column);
+    let right_span = (split_column, u16::MAX);
+    let mut inline_entries_for = |cell: Option<DiffSideBySideCell<'_>>| {
+        let entries = cell
+            .and_then(|cell| diff_review_target(file, cell.line))
+            .and_then(|target| inline_comment_map.get(&DiffInlineCommentKey::from(&target)))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for entry in entries {
+            rendered_inline_comment_indices.insert(entry.index);
         }
+        entries
+    };
+
+    for row in diff_side_by_side_rows(file) {
+        let (left, right) = match row {
+            DiffSideBySideRow::HunkHeader(header) => {
+                builder.push_line(vec![DetailSegment::styled(
+                    truncate_inline(header, builder.width),
+                    diff_hunk_style(),
+                )]);
+                continue;
+            }
+            DiffSideBySideRow::Metadata(line) => {
+                push_diff_line(
+                    builder,
+                    line,
+                    None,
+                    false,
+                    DiffInlineCommentSummary::default(),
+                    gutter_widths,
+                );
+                continue;
+            }
+            DiffSideBySideRow::Context(cell) => (Some(cell), Some(cell)),
+            DiffSideBySideRow::Change { left, right } => (left, right),
+        };
+        let is_context = matches!(row, DiffSideBySideRow::Context(_));
+        let two_sided = !is_context && left.is_some() && right.is_some();
+        // Context lines anchor comments on the right side only, as in the unified layout.
+        let left_entries = if is_context {
+            &[]
+        } else {
+            inline_entries_for(left)
+        };
+        let right_entries = inline_entries_for(right);
+        let left_summary = diff_inline_comment_summary(context.comments, left_entries);
+        let right_summary = diff_inline_comment_summary(context.comments, right_entries);
+
+        for (entries, summary, span) in [
+            (left_entries, left_summary, left_span),
+            (right_entries, right_summary, right_span),
+        ] {
+            if summary.count > 0 {
+                builder.mark_inline_comment_marker(
+                    entries.iter().map(|entry| entry.index).collect(),
+                    two_sided.then_some(span),
+                );
+            }
+        }
+        // Both cells of a context row hold the same review index, so one region covers the row.
+        let region_right = if is_context { None } else { right };
+        for (cell, span) in [(left, left_span), (region_right, right_span)] {
+            if let Some(review_index) = cell.and_then(|cell| cell.review_index) {
+                builder.mark_diff_cell(
+                    review_index,
+                    context.is_line_selected(Some(review_index)),
+                    two_sided.then_some(span),
+                );
+            }
+        }
+
+        let mut segments = diff_side_by_side_cell_segments(
+            left,
+            DiffReviewSide::Left,
+            left.is_some_and(|cell| context.is_line_selected(cell.review_index)),
+            left_summary,
+            gutter_widths.old,
+            left_width,
+        );
+        let padding = left_width.saturating_sub(segments_width(&segments));
+        if padding > 0 {
+            segments.push(DetailSegment::chrome(" ".repeat(padding)));
+        }
+        segments.push(DetailSegment::styled_chrome(
+            DIFF_SIDE_BY_SIDE_SEPARATOR,
+            diff_gutter_style(),
+        ));
+        segments.extend(diff_side_by_side_cell_segments(
+            right,
+            DiffReviewSide::Right,
+            right.is_some_and(|cell| context.is_line_selected(cell.review_index)),
+            right_summary,
+            gutter_widths.new,
+            right_width,
+        ));
+        builder.push_line(segments);
+
+        let tag = |side| two_sided.then_some(side);
+        push_diff_line_inline_comments(builder, left_entries, context, tag(DiffReviewSide::Left));
+        push_diff_line_inline_comments(builder, right_entries, context, tag(DiffReviewSide::Right));
+    }
+}
+
+/// Segments for one half of a side-by-side row, without trailing padding.
+fn diff_side_by_side_cell_segments(
+    cell: Option<DiffSideBySideCell<'_>>,
+    side: DiffReviewSide,
+    selected: bool,
+    inline_comment_summary: DiffInlineCommentSummary,
+    number_width: usize,
+    width: usize,
+) -> Vec<DetailSegment> {
+    let Some(cell) = cell else {
+        return Vec::new();
+    };
+    let line = cell.line;
+    let number = match side {
+        DiffReviewSide::Left => line.old_line,
+        DiffReviewSide::Right => line.new_line,
+    }
+    .map(|number| number.to_string())
+    .unwrap_or_default();
+    let gutter = format!("{number:>number_width$} │ ");
+    let (marker, style) = diff_line_marker_and_style(line.kind, selected);
+    let inline_comment_marker = (inline_comment_summary.count > 0)
+        .then(|| diff_inline_comment_marker(inline_comment_summary));
+    let comment_marker_width = inline_comment_marker
+        .as_ref()
+        .map(|(marker, _)| display_width(marker))
+        .unwrap_or(0);
+    let prefix_width = display_width(&gutter) + comment_marker_width + display_width(marker) + 1;
+    let content_width = width.saturating_sub(prefix_width).max(1);
+    let mut segments = vec![DetailSegment::styled(
+        gutter,
+        diff_line_gutter_style(selected),
+    )];
+    if let Some((marker, style)) = inline_comment_marker {
+        segments.push(DetailSegment::styled(marker, style));
+    }
+    segments.extend([
+        DetailSegment::styled(marker, style),
+        DetailSegment::styled(" ", style),
+        DetailSegment::styled(
+            truncate_inline(&expand_tabs(&line.text, DIFF_TAB_WIDTH), content_width),
+            style,
+        ),
+    ]);
+    segments
+}
+
+fn push_diff_line_inline_comments(
+    builder: &mut DetailsBuilder,
+    entries: &[CommentDisplayEntry],
+    context: &DiffRenderContext<'_>,
+    side_tag: Option<DiffReviewSide>,
+) {
+    if context.comments.is_none() {
+        return;
+    }
+    if context.diff_inline_comments_visible {
+        push_diff_inline_comments(builder, entries, context, side_tag);
+    } else if let Some(revealed) = context.revealed_diff_inline_comments {
+        let revealed_entries = entries
+            .iter()
+            .filter(|entry| revealed.contains(&entry.index))
+            .cloned()
+            .collect::<Vec<_>>();
+        push_diff_inline_comments(builder, &revealed_entries, context, side_tag);
     }
 }
 
@@ -2220,26 +2533,8 @@ pub(super) fn push_diff_line(
         builder.mark_diff_line(review_index, selected);
     }
     let gutter = diff_gutter(line.old_line, line.new_line, gutter_widths);
-    let (marker, mut style) = match line.kind {
-        DiffLineKind::Context => (" ", diff_context_style()),
-        DiffLineKind::Added => ("+", diff_added_style()),
-        DiffLineKind::Removed => ("-", diff_removed_style()),
-        DiffLineKind::Metadata => ("\\", diff_metadata_style()),
-    };
-    let gutter_style = if selected {
-        active_theme()
-            .panel()
-            .fg(active_theme().highlight_fg)
-            .bg(active_theme().focus_alt)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        diff_gutter_style()
-    };
-    if selected {
-        style = style
-            .bg(active_theme().selected_bg)
-            .add_modifier(Modifier::BOLD);
-    }
+    let (marker, style) = diff_line_marker_and_style(line.kind, selected);
+    let gutter_style = diff_line_gutter_style(selected);
     let inline_comment_marker = if inline_comment_summary.count > 0 {
         Some(diff_inline_comment_marker(inline_comment_summary))
     } else {
@@ -2266,10 +2561,40 @@ pub(super) fn push_diff_line(
     builder.push_line(segments);
 }
 
+fn diff_line_marker_and_style(kind: DiffLineKind, selected: bool) -> (&'static str, Style) {
+    let (marker, style) = match kind {
+        DiffLineKind::Context => (" ", diff_context_style()),
+        DiffLineKind::Added => ("+", diff_added_style()),
+        DiffLineKind::Removed => ("-", diff_removed_style()),
+        DiffLineKind::Metadata => ("\\", diff_metadata_style()),
+    };
+    let style = if selected {
+        style
+            .bg(active_theme().selected_bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        style
+    };
+    (marker, style)
+}
+
+fn diff_line_gutter_style(selected: bool) -> Style {
+    if selected {
+        active_theme()
+            .panel()
+            .fg(active_theme().highlight_fg)
+            .bg(active_theme().focus_alt)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        diff_gutter_style()
+    }
+}
+
 pub(super) fn push_diff_inline_comments(
     builder: &mut DetailsBuilder,
     entries: &[CommentDisplayEntry],
     context: &DiffRenderContext<'_>,
+    side_tag: Option<DiffReviewSide>,
 ) {
     let Some(comments) = context.comments else {
         return;
@@ -2290,10 +2615,19 @@ pub(super) fn push_diff_inline_comments(
         } else {
             0
         };
-        push_diff_inline_comment(builder, entry.index, comment, selected, depth, collapse);
+        push_diff_inline_comment(
+            builder,
+            entry.index,
+            comment,
+            selected,
+            depth,
+            collapse,
+            side_tag,
+        );
     }
 }
 
+/// `side_tag` names the column of the commented line when its row shows two different lines.
 pub(super) fn push_diff_inline_comment(
     builder: &mut DetailsBuilder,
     index: usize,
@@ -2301,6 +2635,7 @@ pub(super) fn push_diff_inline_comment(
     selected: bool,
     depth: usize,
     collapse: CommentCollapseState,
+    side_tag: Option<DiffReviewSide>,
 ) {
     let timestamp = comment
         .updated_at
@@ -2311,14 +2646,20 @@ pub(super) fn push_diff_inline_comment(
     push_diff_inline_comment_separator(builder, selected, depth, CommentBoxEdge::Top);
     let content_start_line = builder.document.lines.len();
 
-    let mut header = vec![
-        DetailSegment::styled(
-            comment_header_marker(comment, selected, true),
-            comment_status_marker_style(comment, selected),
-        ),
+    let mut header = vec![DetailSegment::styled(
+        comment_header_marker(comment, selected, true),
+        comment_status_marker_style(comment, selected),
+    )];
+    if let Some(side) = side_tag {
+        header.push(DetailSegment::styled(
+            format!("{} ", side.short_label()),
+            diff_metadata_style().add_modifier(Modifier::BOLD),
+        ));
+    }
+    header.extend([
         comment_author_link_segment(&comment.author, selected),
         DetailSegment::raw(format!(" - {}", relative_time(timestamp))),
-    ];
+    ]);
     if let Some(url) = &comment.url {
         header.push(DetailSegment::raw("  "));
         header.push(DetailSegment::link("open", url.clone()));

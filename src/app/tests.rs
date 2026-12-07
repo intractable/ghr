@@ -235,8 +235,571 @@ fn diff_document_renders_lazygit_style_gutter() {
         "src/lib.rs",
         "https://github.com/rust-lang/rust/blob/HEAD/src/lib.rs#L1",
     );
-    assert_eq!(document.diff_line_at(removed_line), Some(0));
-    assert_eq!(document.diff_line_at(added_line), Some(1));
+    assert_eq!(document.diff_line_at(removed_line, 0), Some(0));
+    assert_eq!(document.diff_line_at(added_line, 0), Some(1));
+}
+
+const SIDE_BY_SIDE_ROWS_DIFF: &str = r#"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,8 +1,7 @@
+ keep
+-old one
+-old two
+-old three
++new one
++new two
+ middle
++added only
+ tail
+-removed only
+\ No newline at end of file
+@@ -20,1 +19,2 @@
+-short
++long one
++long two
+@@ -30,2 +31,2 @@
+-first old
++first new
+-second old
++second new
+"#;
+
+const SIDE_BY_SIDE_SMALL_DIFF: &str = r#"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ keep
+-old
++new
+ tail
+"#;
+
+fn side_by_side_test_app(raw_diff: &str) -> AppState {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.show_diff();
+    app.diff_layout = DiffLayout::SideBySide;
+    app.diff_side_by_side_min_width = 40;
+    app.diffs.insert(
+        "1".to_string(),
+        DiffState::Loaded(parse_pull_request_diff(raw_diff).expect("parse diff")),
+    );
+    app
+}
+
+fn side_by_side_row_summary(row: &DiffSideBySideRow<'_>) -> String {
+    let cell = |cell: Option<DiffSideBySideCell<'_>>| {
+        cell.and_then(|cell| cell.review_index)
+            .map(|index| index.to_string())
+            .unwrap_or_else(|| "-".to_string())
+    };
+    match row {
+        DiffSideBySideRow::HunkHeader(_) => "@@".to_string(),
+        DiffSideBySideRow::Metadata(_) => "meta".to_string(),
+        DiffSideBySideRow::Context(context) => format!("ctx {}", cell(Some(*context))),
+        DiffSideBySideRow::Change { left, right } => format!("{}|{}", cell(*left), cell(*right)),
+    }
+}
+
+fn diff_body_lines(document: &DetailsDocument) -> Vec<String> {
+    let lines = document
+        .lines
+        .iter()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect::<Vec<_>>();
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with("@@"))
+        .expect("hunk header");
+    lines[start..].to_vec()
+}
+
+fn diff_line_row(document: &DetailsDocument, review_index: usize) -> usize {
+    document
+        .diff_lines
+        .iter()
+        .find(|line| line.review_index == review_index)
+        .expect("review line")
+        .line
+}
+
+#[test]
+fn side_by_side_rows_zip_removed_and_added_runs() {
+    let diff = parse_pull_request_diff(SIDE_BY_SIDE_ROWS_DIFF).expect("parse diff");
+    let rows = diff_side_by_side_rows(&diff.files[0]);
+
+    assert_eq!(
+        rows.iter()
+            .map(side_by_side_row_summary)
+            .collect::<Vec<_>>(),
+        vec![
+            "@@", "ctx 0", "1|4", "2|5", "3|-", "ctx 6", "-|7", "ctx 8", "9|-", "meta", "@@",
+            "10|11", "-|12", "@@", "13|14", "15|16",
+        ]
+    );
+}
+
+#[test]
+fn side_by_side_rows_keep_unified_review_indices() {
+    let diff = parse_pull_request_diff(SIDE_BY_SIDE_ROWS_DIFF).expect("parse diff");
+    let file = &diff.files[0];
+    let targets = diff_review_targets(file);
+    let mut cells = Vec::new();
+    for row in diff_side_by_side_rows(file) {
+        match row {
+            DiffSideBySideRow::Context(cell) => cells.push(cell),
+            DiffSideBySideRow::Change { left, right } => {
+                cells.extend(left.into_iter().chain(right))
+            }
+            DiffSideBySideRow::HunkHeader(_) | DiffSideBySideRow::Metadata(_) => {}
+        }
+    }
+    cells.sort_by_key(|cell| cell.review_index);
+
+    assert_eq!(cells.len(), targets.len());
+    for (index, (cell, target)) in cells.iter().zip(&targets).enumerate() {
+        assert_eq!(cell.review_index, Some(index));
+        assert_eq!(diff_review_target(file, cell.line).as_ref(), Some(target));
+    }
+}
+
+#[test]
+fn side_by_side_rows_fill_one_side_for_added_or_removed_files() {
+    let diff = parse_pull_request_diff(
+        r#"diff --git a/new.rs b/new.rs
+new file mode 100644
+--- /dev/null
++++ b/new.rs
+@@ -0,0 +1,2 @@
++one
++two
+diff --git a/old.rs b/old.rs
+deleted file mode 100644
+--- a/old.rs
++++ /dev/null
+@@ -1,2 +0,0 @@
+-one
+-two
+"#,
+    )
+    .expect("parse diff");
+
+    let summary = |file| {
+        diff_side_by_side_rows(file)
+            .iter()
+            .map(side_by_side_row_summary)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(summary(&diff.files[0]), vec!["@@", "-|0", "-|1"]);
+    assert_eq!(summary(&diff.files[1]), vec!["@@", "0|-", "1|-"]);
+}
+
+#[test]
+fn side_by_side_renders_rename_metadata_full_width() {
+    let mut app = side_by_side_test_app(
+        r#"diff --git a/src/old.rs b/src/new.rs
+similarity index 90%
+rename from src/old.rs
+rename to src/new.rs
+--- a/src/old.rs
++++ b/src/new.rs
+@@ -1,2 +1,2 @@
+-old
++new
+ same
+diff --git a/a.txt b/b.txt
+similarity index 100%
+rename from a.txt
+rename to b.txt
+"#,
+    );
+    let document = build_diff_document(&app, 61);
+    let rendered = document
+        .lines
+        .iter()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect::<Vec<_>>();
+    let header = rendered
+        .iter()
+        .position(|line| line.contains("src/old.rs -> src/new.rs"))
+        .expect("rename header");
+
+    assert_eq!(
+        &rendered[header + 1..],
+        &[
+            "similarity index 90%".to_string(),
+            "rename from src/old.rs".to_string(),
+            "rename to src/new.rs".to_string(),
+            "@@ -1,2 +1,2 @@".to_string(),
+            format!("{:<29} │ {}", "   1 │ - old", "   1 │ + new"),
+            format!("{:<29} │ {}", "   2 │   same", "   2 │   same"),
+        ]
+    );
+
+    app.selected_diff_file.insert("1".to_string(), 1);
+    let document = build_diff_document(&app, 61);
+    let rendered = document
+        .lines
+        .iter()
+        .map(|line| line.to_string().trim_end().to_string())
+        .collect::<Vec<_>>();
+    assert!(rendered.iter().any(|line| line.contains("a.txt -> b.txt")));
+    assert!(rendered.iter().any(|line| line == "rename to b.txt"));
+    assert!(document.diff_lines.is_empty());
+}
+
+#[test]
+fn diff_layouts_render_small_file_at_fixed_width() {
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_SMALL_DIFF);
+    app.selected_diff_line.insert("1".to_string(), 3);
+
+    let side_by_side = build_diff_document(&app, 61);
+    let row = |left: &str, right: &str| format!("{left:<29} │ {right}");
+    assert_eq!(
+        diff_body_lines(&side_by_side),
+        vec![
+            "@@ -1,3 +1,3 @@".to_string(),
+            row("   1 │   keep", "   1 │   keep"),
+            row("   2 │ - old", "   2 │ + new"),
+            row("   3 │   tail", "   3 │   tail"),
+        ]
+    );
+    assert!(
+        side_by_side
+            .lines
+            .iter()
+            .all(|line| display_width(&line.to_string()) <= 61)
+    );
+
+    app.diff_layout = DiffLayout::Unified;
+    let unified = build_diff_document(&app, 61);
+    assert_eq!(
+        diff_body_lines(&unified),
+        vec![
+            "@@ -1,3 +1,3 @@",
+            "   1    1 │   keep",
+            "   2      │ - old",
+            "        2 │ + new",
+            "   3    3 │   tail",
+        ]
+    );
+}
+
+#[test]
+fn side_by_side_truncates_each_cell_to_its_half() {
+    let long = "x".repeat(80);
+    let app = side_by_side_test_app(&format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-{long}\n+{long}\n"
+    ));
+
+    let body = diff_body_lines(&build_diff_document(&app, 61));
+    let row = |left: &str, right: &str| format!("{left:<29} │ {right}");
+    let cell = |number_marker: &str| format!("{number_marker}{}...", "x".repeat(17));
+    assert_eq!(body[1], row(&cell("   1 │ - "), &cell("   1 │ + ")));
+}
+
+#[test]
+fn side_by_side_highlights_both_cells_of_selected_context_line() {
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_SMALL_DIFF);
+    app.selected_diff_line.insert("1".to_string(), 0);
+
+    let document = build_diff_document(&app, 61);
+    let row = diff_line_row(&document, 0);
+    assert_eq!(document.selected_diff_line, Some(row));
+    let selected_bg = Some(active_theme().selected_bg);
+    let selected_text = document.lines[row]
+        .spans
+        .iter()
+        .filter(|span| span.style.bg == selected_bg && span.content == "keep")
+        .count();
+    assert_eq!(selected_text, 2);
+}
+
+#[test]
+fn side_by_side_cursor_order_matches_unified() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 240, 60);
+    let walk = |layout: DiffLayout| {
+        let mut app = side_by_side_test_app(SIDE_BY_SIDE_ROWS_DIFF);
+        app.diff_layout = layout;
+        app.focus_details();
+        let mut steps = Vec::new();
+        for _ in 0..17 {
+            let target = app.current_diff_review_target().expect("review target");
+            let inner = details_content_area(&app, details_area_for(&app, area));
+            let document = build_details_document(&app, inner.width);
+            steps.push((
+                app.selected_diff_line.get("1").copied().unwrap_or(0),
+                target.line,
+                target.side,
+                document.selected_diff_line.expect("selected row"),
+            ));
+            handle_key_in_area(
+                &mut app,
+                key(KeyCode::Char('j')),
+                &config,
+                &store,
+                &tx,
+                Some(area),
+            );
+        }
+        steps
+    };
+
+    let unified = walk(DiffLayout::Unified);
+    let side_by_side = walk(DiffLayout::SideBySide);
+    let review_order = |steps: &[(usize, usize, DiffReviewSide, usize)]| {
+        steps
+            .iter()
+            .map(|(index, line, side, _)| (*index, *line, *side))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(review_order(&unified), review_order(&side_by_side));
+    assert_eq!(
+        review_order(&side_by_side)
+            .iter()
+            .map(|(index, _, _)| *index)
+            .collect::<Vec<_>>(),
+        (0..17).collect::<Vec<_>>()
+    );
+
+    let row_of = |index: usize| side_by_side[index].3;
+    // Removed lines go down the left column, then the cursor returns to the block's first row
+    // for the added lines on the right.
+    assert_eq!(row_of(2), row_of(1) + 1);
+    assert_eq!(row_of(3), row_of(2) + 1);
+    assert_eq!(row_of(4), row_of(1));
+    assert_eq!(row_of(5), row_of(2));
+    assert_eq!(row_of(6), row_of(3) + 1);
+}
+
+#[test]
+fn side_by_side_range_spans_left_and_right_columns() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 240, 60);
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_ROWS_DIFF);
+    app.focus_details();
+    app.selected_diff_line.insert("1".to_string(), 2);
+
+    for code in [
+        KeyCode::Char('m'),
+        KeyCode::Char('j'),
+        KeyCode::Char('j'),
+        KeyCode::Char('j'),
+        KeyCode::Char('e'),
+    ] {
+        handle_key_in_area(&mut app, key(code), &config, &store, &tx, Some(area));
+    }
+
+    let target = app.current_diff_review_target().expect("review range");
+    assert_eq!(target.start_line, Some(3));
+    assert_eq!(target.start_side, Some(DiffReviewSide::Left));
+    assert_eq!(target.line, 3);
+    assert_eq!(target.side, DiffReviewSide::Right);
+    assert_eq!(target.location_label(), "src/lib.rs:3L-3R");
+
+    let document = build_diff_document(&app, 61);
+    let selected_bg = Some(active_theme().selected_bg);
+    let highlighted = |row: usize, text: &str| {
+        document.lines[row]
+            .spans
+            .iter()
+            .any(|span| span.style.bg == selected_bg && span.content == text)
+    };
+    let first_change_row = diff_line_row(&document, 1);
+    assert!(!highlighted(first_change_row, "old one"));
+    assert!(highlighted(first_change_row + 1, "old two"));
+    assert!(highlighted(first_change_row + 2, "old three"));
+    assert!(highlighted(first_change_row, "new one"));
+    assert!(highlighted(first_change_row + 1, "new two"));
+}
+
+#[test]
+fn side_by_side_falls_back_to_unified_below_min_width() {
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_SMALL_DIFF);
+    app.diff_side_by_side_min_width = 120;
+
+    let narrow = diff_body_lines(&build_diff_document(&app, 119));
+    assert!(
+        narrow.contains(&"   2      │ - old".to_string()),
+        "{narrow:?}"
+    );
+
+    let wide = diff_body_lines(&build_diff_document(&app, 120));
+    assert!(
+        wide.iter()
+            .any(|line| line.contains("   2 │ - old") && line.contains("   2 │ + new")),
+        "{wide:?}"
+    );
+}
+
+#[test]
+fn w_toggles_diff_layout_and_reports_narrow_fallback() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_SMALL_DIFF);
+    app.diff_layout = DiffLayout::Unified;
+    app.diff_side_by_side_min_width = 120;
+    app.focus_details();
+    let narrow = Rect::new(0, 0, 120, 30);
+    let wide = Rect::new(0, 0, 400, 30);
+    assert!(details_content_area(&app, details_area_for(&app, narrow)).width < 120);
+    assert!(details_content_area(&app, details_area_for(&app, wide)).width >= 120);
+
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Char('w')),
+        &config,
+        &store,
+        &tx,
+        Some(narrow),
+    );
+    assert_eq!(app.diff_layout, DiffLayout::SideBySide);
+    assert_eq!(
+        app.status,
+        "side-by-side needs 120 columns; showing unified"
+    );
+
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Char('w')),
+        &config,
+        &store,
+        &tx,
+        Some(wide),
+    );
+    assert_eq!(app.diff_layout, DiffLayout::Unified);
+    assert_eq!(app.status, "diff layout: unified");
+
+    app.focus = FocusTarget::List;
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Char('w')),
+        &config,
+        &store,
+        &tx,
+        Some(wide),
+    );
+    assert_eq!(app.diff_layout, DiffLayout::SideBySide);
+    assert_eq!(app.status, "diff layout: side-by-side");
+}
+
+#[test]
+fn side_by_side_mouse_click_selects_clicked_column() {
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_ROWS_DIFF);
+    let area = Rect::new(0, 0, 160, 50);
+    let page = page_areas(area);
+    let body = body_areas_with_ratio(body_area(area), app.list_width_percent);
+    let details_area = details_area_for(&app, area);
+    let inner = block_inner(details_area);
+    app.diff_side_by_side_min_width = inner.width;
+    let document = build_details_document(&app, inner.width);
+    let change_row = diff_line_row(&document, 1);
+    let added_only_row = diff_line_row(&document, 7);
+    let click = |app: &mut AppState, row: usize, column: u16| {
+        handle_left_click(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: inner.x + column,
+                row: inner.y + row as u16,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            MouseLayout {
+                view_tabs: page[0],
+                section_tabs: page[1],
+                table: body[0],
+                details: details_area,
+            },
+            None,
+            None,
+        );
+        app.last_diff_click = None;
+        app.selected_diff_line.get("1").copied()
+    };
+
+    assert_eq!(diff_line_row(&document, 4), change_row);
+    assert_eq!(click(&mut app, change_row, 2), Some(1));
+    assert_eq!(click(&mut app, change_row, inner.width - 4), Some(4));
+    assert_eq!(click(&mut app, change_row, 2), Some(1));
+    // A row with one side keeps the whole line clickable, as in the unified layout.
+    assert_eq!(click(&mut app, added_only_row, 2), Some(7));
+    assert_eq!(
+        click(&mut app, diff_line_row(&document, 0), inner.width - 4),
+        Some(0)
+    );
+}
+
+#[test]
+fn side_by_side_inline_comments_render_under_row_with_side_tags() {
+    let mut app = side_by_side_test_app(SIDE_BY_SIDE_SMALL_DIFF);
+    let review_comment = |id: u64, author: &str, body: &str, line: u64, side: &str| {
+        let mut comment = test_review_comment(id, "src/lib.rs");
+        comment.author = author.to_string();
+        comment.body = body.to_string();
+        let review = comment.review.as_mut().expect("review");
+        review.line = Some(line);
+        review.side = Some(side.to_string());
+        comment
+    };
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            review_comment(1, "alice", "left note", 2, "LEFT"),
+            review_comment(2, "bob", "right note", 2, "RIGHT"),
+            review_comment(3, "carol", "context note", 1, "RIGHT"),
+        ]),
+    );
+
+    let document = build_diff_document(&app, 81);
+    let rendered = document
+        .lines
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let position = |text: &str| {
+        rendered
+            .iter()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("missing {text:?}: {rendered:?}"))
+    };
+    let context_row = diff_line_row(&document, 0);
+    let change_row = diff_line_row(&document, 1);
+    assert_eq!(diff_line_row(&document, 2), change_row);
+    let tail_row = diff_line_row(&document, 3);
+
+    assert!(context_row < position("carol") && position("carol") < change_row);
+    assert!(!rendered[position("carol")].contains("R carol"));
+    assert!(change_row < position("L alice"));
+    assert!(position("L alice") < position("left note"));
+    assert!(position("left note") < position("R bob"));
+    assert!(position("R bob") < position("right note"));
+    assert!(position("right note") < tail_row);
+
+    let right_column = 70;
+    assert_eq!(
+        document.inline_comment_marker_at(change_row, 2),
+        Some(&[0][..])
+    );
+    assert_eq!(
+        document.inline_comment_marker_at(change_row, right_column),
+        Some(&[1][..])
+    );
+    assert_eq!(
+        document.inline_comment_marker_at(context_row, right_column),
+        Some(&[2][..])
+    );
+    assert_eq!(
+        document.inline_comment_marker_at(context_row, 2),
+        Some(&[2][..])
+    );
+    assert!(rendered[change_row].contains("│ 💬 - old"));
+    assert!(rendered[change_row].contains("│ 💬 + new"));
 }
 
 #[test]
@@ -696,7 +1259,8 @@ fn diff_mode_can_hide_inline_review_comment_bodies_but_keeps_markers() {
                 rendered
                     .iter()
                     .position(|line| line.contains("│ 💬 + new"))
-                    .expect("marker line")
+                    .expect("marker line"),
+                0,
             )
             .is_some(),
         "marker line should be discoverable for mouse clicks"
@@ -757,6 +1321,7 @@ fn clicking_hidden_diff_inline_comment_marker_reveals_that_thread() {
                 .iter()
                 .position(|line| line.to_string().contains("│ 💬 + new"))
                 .expect("marker line"),
+            0,
         )
         .expect("marker indices")
         .to_vec();
