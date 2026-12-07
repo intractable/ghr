@@ -4218,15 +4218,12 @@ pub(super) fn draw_comment_editor(
         lines.push(Line::from(""));
     }
     apply_dialog_text_selection(app, DialogTextTarget::Comment, scroll, 0, &mut lines);
-    let footer = "Ctrl+Enter/Ctrl+O: send    Ctrl+S/click: save draft    arrows/Home/End edit    click cursor";
+    let (title, footer) = comment_dialog_title_and_footer(app, title, dialog);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(themed_fg_style(Color::LightMagenta))
         .style(modal_surface_style())
-        .title(Span::styled(
-            title.to_string(),
-            themed_bold_style(Color::LightMagenta),
-        ));
+        .title(Span::styled(title, themed_bold_style(Color::LightMagenta)));
     let paragraph = Paragraph::new(Text::from(lines))
         .block(block)
         .style(modal_text_style());
@@ -4245,6 +4242,132 @@ pub(super) fn draw_comment_editor(
     ) {
         frame.set_cursor_position(position);
     }
+}
+
+pub(super) fn comment_dialog_title_and_footer(
+    app: &AppState,
+    title: &str,
+    dialog: &CommentDialog,
+) -> (String, String) {
+    const FOOTER: &str = "Ctrl+Enter/Ctrl+O: send    Ctrl+S/click: save draft    arrows/Home/End edit    click cursor";
+    let Some(target) = dialog.target else {
+        return (title.to_string(), FOOTER.to_string());
+    };
+    let title = format!("{title} [{}]", review_comment_target_label(target));
+    let pending_exists = app
+        .current_item()
+        .is_some_and(|item| app.pending_reviews.contains_key(&item.id));
+    let toggle = if pending_exists {
+        "pending review open: s submits, Ctrl+D discards".to_string()
+    } else {
+        let next = match target {
+            ReviewCommentTarget::Pending => ReviewCommentTarget::Direct,
+            ReviewCommentTarget::Direct => ReviewCommentTarget::Pending,
+        };
+        format!("Ctrl+T: {}", review_comment_target_label(next))
+    };
+    (
+        title,
+        format!("Ctrl+Enter/Ctrl+O: send    {toggle}    Ctrl+S/click: save draft"),
+    )
+}
+
+pub(super) fn draw_review_comment_target_prompt(frame: &mut Frame<'_>, area: Rect) {
+    let dialog_area = cache_clear_confirm_area(area);
+    let lines = vec![
+        Line::from("Start a pending review, or post directly?"),
+        Line::from(""),
+        key_value_line(
+            "p",
+            "add this and later comments to a pending review".to_string(),
+        ),
+        key_value_line("d", "post this and later comments directly".to_string()),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Ctrl+T in the comment editor switches later. Set review_comment_target = \"pending\" or \"direct\" under [defaults] in config.toml to skip this prompt.",
+            active_theme().subtle(),
+        )),
+    ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(themed_fg_style(Color::LightMagenta))
+        .style(modal_surface_style())
+        .title(Span::styled(
+            "Review Comment Target",
+            themed_bold_style(Color::LightMagenta),
+        ));
+    let paragraph = Paragraph::new(Text::from(lines))
+        .block(block)
+        .style(modal_text_style())
+        .wrap(Wrap { trim: false });
+
+    frame.render_widget(Clear, dialog_area);
+    frame.render_widget(paragraph, dialog_area);
+    draw_modal_footer(
+        frame,
+        area,
+        dialog_area,
+        modal_footer_line("p: pending review    d: post directly    Esc: cancel"),
+    );
+}
+
+pub(super) fn draw_review_comment_delete_dialog(
+    frame: &mut Frame<'_>,
+    dialog: &ReviewCommentDeleteDialog,
+    area: Rect,
+) {
+    let dialog_area = cache_clear_confirm_area(area);
+    let (question, note) = if dialog.pending {
+        (
+            "Delete this comment from your pending review?",
+            "Nobody else has seen it; it is removed before the review is submitted.",
+        )
+    } else {
+        (
+            "Delete this posted comment?",
+            "The comment is already on the pull request. Deleting it is visible to everyone on the pull request.",
+        )
+    };
+    let lines = vec![
+        Line::from(question),
+        Line::from(""),
+        key_value_line(
+            "state",
+            if dialog.pending { "pending" } else { "posted" }.to_string(),
+        ),
+        key_value_line("location", dialog.location.clone()),
+        key_value_line("comment", dialog.excerpt.clone()),
+        Line::from(""),
+        Line::from(Span::styled(note, active_theme().subtle())),
+    ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(active_theme().panel().fg(active_theme().error))
+        .style(modal_surface_style())
+        .title(Span::styled(
+            if dialog.pending {
+                "Delete Pending Comment"
+            } else {
+                "Delete Posted Comment"
+            },
+            active_theme()
+                .panel()
+                .fg(active_theme().error)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let paragraph = Paragraph::new(Text::from(lines))
+        .block(block)
+        .style(modal_text_style())
+        .wrap(Wrap { trim: false });
+
+    frame.render_widget(Clear, dialog_area);
+    frame.render_widget(paragraph, dialog_area);
+    draw_modal_footer(
+        frame,
+        area,
+        dialog_area,
+        modal_footer_line("y/Enter: delete comment    Esc: cancel"),
+    );
 }
 
 pub(super) fn comment_dialog_cursor_position(
@@ -4708,6 +4831,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("m in diff", "begin a review range"),
         help_key_line("e in diff", "end the review range"),
         help_key_line(
+            "x in diff",
+            "delete the focused inline comment, pending or posted, after confirming",
+        ),
+        help_key_line(
             "single click in diff",
             "select line, or end a pending range",
         ),
@@ -4755,6 +4882,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("Ctrl+X", "delete current line"),
         help_key_line("Ctrl+Enter / Ctrl+O", "submit the active editor"),
         help_key_line("Ctrl+S / Cmd+S", "save the active editor draft"),
+        help_key_line(
+            "Ctrl+T in review comments",
+            "switch between pending review and posting directly",
+        ),
         help_key_line("Ctrl+Z / Cmd+Z", "undo text edits"),
         help_key_line("Ctrl+R / Cmd+Shift+Z", "redo text edits"),
         help_key_line("click editor text", "move cursor to that position"),

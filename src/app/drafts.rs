@@ -130,6 +130,7 @@ impl AppState {
             mode,
             body: EditorText::from_text(body),
             scroll: 0,
+            target: None,
         });
         loaded
     }

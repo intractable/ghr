@@ -376,6 +376,7 @@ pub(super) fn start_comments_load(item: WorkItem, tx: UnboundedSender<AppMsg>) {
                 item_metadata: None,
                 item_reactions: None,
                 item_milestone: None,
+                pending_review: None,
                 comments: Vec::new(),
             }),
         };
@@ -493,6 +494,7 @@ pub(super) fn start_comment_submit(
 pub(super) fn start_review_reply_submit(
     item: WorkItem,
     comment_id: u64,
+    pending_parent: Option<Box<ReviewCommentPreview>>,
     body: String,
     draft_clear: Option<DraftClearTask>,
     tx: UnboundedSender<AppMsg>,
@@ -500,9 +502,13 @@ pub(super) fn start_review_reply_submit(
     tokio::spawn(async move {
         let item_id = item.id.clone();
         let result = match item.number {
-            Some(number) => post_pull_request_review_reply(&item.repo, number, comment_id, &body)
-                .await
-                .map_err(error_chain_message),
+            Some(number) => match &pending_parent {
+                Some(parent) => {
+                    add_pending_pull_request_review_reply(&item.repo, number, parent, &body).await
+                }
+                None => post_pull_request_review_reply(&item.repo, number, comment_id, &body).await,
+            }
+            .map_err(error_chain_message),
             None => Err("selected item has no pull request number".to_string()),
         };
         let posted = result.is_ok();
@@ -522,18 +528,31 @@ pub(super) fn start_review_reply_submit(
     });
 }
 
+pub(super) struct CommentEditTarget {
+    pub(super) comment_index: usize,
+    pub(super) comment_id: u64,
+    pub(super) is_review: bool,
+    pub(super) pending_node_id: Option<String>,
+}
+
 pub(super) fn start_comment_edit(
     item: WorkItem,
-    comment_index: usize,
-    comment_id: u64,
-    is_review: bool,
+    target: CommentEditTarget,
     body: String,
     draft_clear: Option<DraftClearTask>,
     tx: UnboundedSender<AppMsg>,
 ) {
+    let CommentEditTarget {
+        comment_index,
+        comment_id,
+        is_review,
+        pending_node_id,
+    } = target;
     tokio::spawn(async move {
         let result = match item.number {
-            Some(number) => match if is_review {
+            Some(number) => match if let Some(node_id) = &pending_node_id {
+                edit_pending_pull_request_review_comment(node_id, &body).await
+            } else if is_review {
                 edit_pull_request_review_comment(&item.repo, comment_id, &body).await
             } else {
                 edit_issue_comment(&item.repo, comment_id, &body).await
@@ -649,28 +668,32 @@ fn names_removed(current: &[String], target: &[String]) -> Vec<String> {
 pub(super) fn start_review_comment_submit(
     item: WorkItem,
     target: DiffReviewTarget,
+    pending: bool,
     body: String,
     draft_clear: Option<DraftClearTask>,
     tx: UnboundedSender<AppMsg>,
 ) {
     tokio::spawn(async move {
         let item_id = item.id.clone();
+        let comment_target = PullRequestReviewCommentTarget {
+            commit_id: target.commit_id.as_deref(),
+            path: &target.path,
+            line: target.line,
+            side: target.side.as_api_value(),
+            start_line: target.start_line,
+            start_side: target.start_side.map(DiffReviewSide::as_api_value),
+        };
         let result = match item.number {
-            Some(number) => post_pull_request_review_comment(
-                &item.repo,
-                number,
-                PullRequestReviewCommentTarget {
-                    commit_id: target.commit_id.as_deref(),
-                    path: &target.path,
-                    line: target.line,
-                    side: target.side.as_api_value(),
-                    start_line: target.start_line,
-                    start_side: target.start_side.map(DiffReviewSide::as_api_value),
-                },
-                &body,
-            )
-            .await
-            .map_err(error_chain_message),
+            Some(number) if pending => {
+                add_pending_pull_request_review_comment(&item.repo, number, comment_target, &body)
+                    .await
+                    .map_err(error_chain_message)
+            }
+            Some(number) => {
+                post_pull_request_review_comment(&item.repo, number, comment_target, &body)
+                    .await
+                    .map_err(error_chain_message)
+            }
             None => Err("selected item has no pull request number".to_string()),
         };
         let posted = result.is_ok();
@@ -709,17 +732,73 @@ pub(super) fn clear_editor_draft_after_success(draft_clear: Option<DraftClearTas
     }
 }
 
-pub(super) fn start_review_draft_create(item: WorkItem, body: String, tx: UnboundedSender<AppMsg>) {
+pub(super) fn start_review_draft_create(
+    item: WorkItem,
+    body: String,
+    existing: Option<PendingReviewState>,
+    tx: UnboundedSender<AppMsg>,
+) {
+    let save = review_draft_save_plan(existing.as_ref());
+    tokio::spawn(async move {
+        let item_id = item.id.clone();
+        let result = match (item.number, existing) {
+            (None, _) => Err("selected item has no pull request number".to_string()),
+            (Some(number), None) => create_pending_pull_request_review(&item.repo, number, &body)
+                .await
+                .map(PendingReviewState::from_github)
+                .map_err(error_chain_message),
+            (Some(_), Some(mut pending)) => match save {
+                ReviewDraftSave::UpdateSummary => {
+                    update_pending_pull_request_review(&pending.node_id, &body)
+                        .await
+                        .map(|()| {
+                            pending.body = body;
+                            pending.unsaved_summary = None;
+                            pending
+                        })
+                        .map_err(error_chain_message)
+                }
+                ReviewDraftSave::Create | ReviewDraftSave::KeepSummary => {
+                    pending.unsaved_summary = (!body.is_empty()).then_some(body);
+                    Ok(pending)
+                }
+            },
+        };
+        let _ = tx.send(AppMsg::ReviewDraftCreated {
+            item_id,
+            save,
+            result,
+        });
+    });
+}
+
+pub(super) fn start_pending_review_load(item: WorkItem, tx: UnboundedSender<AppMsg>) {
     tokio::spawn(async move {
         let item_id = item.id.clone();
         let result = match item.number {
-            Some(number) => create_pending_pull_request_review(&item.repo, number, &body)
+            Some(number) => fetch_pull_request_pending_review(&item.repo, number)
                 .await
-                .map(|review_id| PendingReviewState { review_id, body })
                 .map_err(error_chain_message),
             None => Err("selected item has no pull request number".to_string()),
         };
-        let _ = tx.send(AppMsg::ReviewDraftCreated { item_id, result });
+        let _ = tx.send(AppMsg::PendingReviewLoaded { item_id, result });
+    });
+}
+
+pub(super) fn start_review_comment_delete(
+    dialog: ReviewCommentDeleteDialog,
+    tx: UnboundedSender<AppMsg>,
+) {
+    tokio::spawn(async move {
+        let result = delete_pull_request_review_comment(&dialog.node_id)
+            .await
+            .map_err(error_chain_message);
+        let _ = tx.send(AppMsg::ReviewCommentDeleted {
+            item_id: dialog.item.id,
+            comment_id: dialog.comment_id,
+            pending: dialog.pending,
+            result,
+        });
     });
 }
 

@@ -116,6 +116,8 @@ pub(super) fn mouse_wheel_target(
         || app.project_add_dialog.is_some()
         || app.project_remove_dialog.is_some()
         || app.cache_clear_dialog.is_some()
+        || app.review_comment_target_prompt.is_some()
+        || app.review_comment_delete_dialog.is_some()
         || app.message_dialog.is_some()
         || app.item_edit_dialog.is_some()
         || app.pr_action_dialog.is_some()
@@ -230,6 +232,7 @@ pub(super) fn handle_key_in_area_mut(
 ) -> bool {
     app.command_palette_key = normalized_command_palette_key(&config.defaults.command_palette_key);
     app.editor_submit_key = normalized_editor_submit_key(&config.defaults.editor_submit_key);
+    app.review_comment_target_default = config.defaults.review_comment_target;
     let continues_section_switch = list_section_switch_delta(key).is_some()
         && app.details_mode == DetailsMode::Conversation
         && app.focus == FocusTarget::Sections
@@ -348,6 +351,16 @@ pub(super) fn handle_key_in_area_mut(
 
     if should_open_command_palette(app, key) {
         app.show_command_palette();
+        return false;
+    }
+
+    if app.review_comment_target_prompt.is_some() {
+        app.handle_review_comment_target_prompt_key(key);
+        return false;
+    }
+
+    if app.review_comment_delete_dialog.is_some() {
+        app.handle_review_comment_delete_key(key, tx);
         return false;
     }
 
@@ -750,6 +763,11 @@ pub(super) fn handle_key_in_area_mut(
                 app.scroll_diff_details_to_bottom(area)
             }
             KeyCode::Char('e') if app.details_mode == DetailsMode::Diff => app.end_diff_mark(),
+            KeyCode::Char('x')
+                if app.details_mode == DetailsMode::Diff && key.modifiers.is_empty() =>
+            {
+                app.start_delete_selected_review_comment()
+            }
             KeyCode::Enter
                 if app.details_mode == DetailsMode::Conversation
                     && app
@@ -1109,6 +1127,8 @@ pub(super) fn handle_mouse_with_sync(
         || app.project_add_dialog.is_some()
         || app.project_remove_dialog.is_some()
         || app.cache_clear_dialog.is_some()
+        || app.review_comment_target_prompt.is_some()
+        || app.review_comment_delete_dialog.is_some()
     {
         return false;
     }

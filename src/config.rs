@@ -14,6 +14,7 @@ pub const DEFAULT_EDITOR_SUBMIT_KEY: &str = "Ctrl+O";
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_REPO_REMOTE: &str = "origin";
 pub const DEFAULT_DIFF_SIDE_BY_SIDE_MIN_WIDTH: u16 = 120;
+pub const DEFAULT_PENDING_REVIEW_REFRESH_SECONDS: u64 = 15;
 
 const DEFAULT_NEEDS_ATTENTION_QUERIES: [&str; 3] = [
     "is:open review-requested:@me archived:false sort:created-desc",
@@ -54,6 +55,9 @@ pub struct Defaults {
     pub include_read_notifications: bool,
     pub diff_layout: DiffLayout,
     pub diff_side_by_side_min_width: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_comment_target: Option<ReviewCommentTarget>,
+    pub pending_review_refresh_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +82,14 @@ impl DiffLayout {
             Self::SideBySide => Self::Unified,
         }
     }
+}
+
+/// Where inline review comments and replies go when no pending review exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCommentTarget {
+    Pending,
+    Direct,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -673,6 +685,8 @@ impl Default for Defaults {
             include_read_notifications: true,
             diff_layout: DiffLayout::Unified,
             diff_side_by_side_min_width: DEFAULT_DIFF_SIDE_BY_SIDE_MIN_WIDTH,
+            review_comment_target: None,
+            pending_review_refresh_seconds: DEFAULT_PENDING_REVIEW_REFRESH_SECONDS,
         }
     }
 }
@@ -1229,6 +1243,51 @@ mod tests {
         .expect("custom editor submit key should parse");
 
         assert_eq!(config.defaults.editor_submit_key, "Ctrl+T");
+    }
+
+    #[test]
+    fn review_comment_target_defaults_to_prompt_and_parses_choices() {
+        assert_eq!(Defaults::default().review_comment_target, None);
+        for (value, expected) in [
+            ("pending", ReviewCommentTarget::Pending),
+            ("direct", ReviewCommentTarget::Direct),
+        ] {
+            let config = toml::from_str::<Config>(&format!(
+                r#"
+                [defaults]
+                review_comment_target = "{value}"
+                "#
+            ))
+            .expect("review comment target should parse");
+
+            assert_eq!(config.defaults.review_comment_target, Some(expected));
+        }
+        assert!(
+            toml::from_str::<Config>(
+                r#"
+                [defaults]
+                review_comment_target = "later"
+                "#,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pending_review_refresh_seconds_defaults_to_fifteen() {
+        assert_eq!(Defaults::default().pending_review_refresh_seconds, 15);
+        let encoded = toml::to_string_pretty(&Config::default()).expect("encode default config");
+        assert!(encoded.contains("pending_review_refresh_seconds = 15"));
+        assert!(!encoded.contains("review_comment_target"));
+
+        let config = toml::from_str::<Config>(
+            r#"
+            [defaults]
+            pending_review_refresh_seconds = 0
+            "#,
+        )
+        .expect("disabled pending review refresh should parse");
+        assert_eq!(config.defaults.pending_review_refresh_seconds, 0);
     }
 
     #[test]

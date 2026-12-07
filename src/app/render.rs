@@ -104,6 +104,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut AppState, paths: &Paths) {
     if let Some(dialog) = &app.cache_clear_dialog {
         draw_cache_clear_dialog(frame, dialog, area);
     }
+    if app.review_comment_target_prompt.is_some() {
+        draw_review_comment_target_prompt(frame, area);
+    }
+    if let Some(dialog) = &app.review_comment_delete_dialog {
+        draw_review_comment_delete_dialog(frame, dialog, area);
+    }
 }
 
 fn draw_view_tabs(frame: &mut Frame<'_>, app: &AppState, area: Rect) {

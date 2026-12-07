@@ -164,6 +164,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `c` in Details | Add a normal comment in conversation mode, or an inline review comment in diff mode |
 | `R` | Reply to the focused comment |
 | `e` | Edit the focused comment in Details, edit the selected issue or PR when no comment is focused, or end a review range in diff mode |
+| `x` in diff Details | Delete the focused inline comment, pending or posted, after a confirmation |
 | `z` | Resolve or unresolve the focused inline review thread |
 | `T` | Edit the selected issue or PR title, assignees, labels, and body |
 | `m` | Toggle terminal text selection mode; in diff details, begin a review range |
@@ -176,7 +177,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `Tab` in merge confirmation | Cycle merge method |
 | `s` | Submit a PR review summary as comment, request changes, or approve |
 | `A` | Approve through the PR review summary flow |
-| `Ctrl+D` | Discard a pending PR review created in this session |
+| `Ctrl+D` | Discard your pending PR review |
 | `E` | Open an enable auto-merge confirmation for the selected PR |
 | `O` | Open a disable auto-merge confirmation for the selected PR |
 | `D` | Toggle the selected open PR between draft and ready for review |
@@ -187,6 +188,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `Enter` in Reviewer Action | Submit the reviewer login list |
 | `Ctrl+Enter` / `Ctrl+O` | Send a comment or save the active issue/PR editor dialog |
 | `Ctrl+S` / `Cmd+S` in editor dialogs | Save the current comment, issue, or pull request draft |
+| `Ctrl+T` in review comment dialogs | Switch between adding to your pending review and posting directly |
 | `@` in editor dialogs | Search GitHub accounts for mention completion; `Up`/`Down` choose and `Tab`/`Enter` insert |
 | `Ctrl+Enter` / `Ctrl+O` in issue dialog | Create the issue |
 | `←` / `→` / `↑` / `↓` in editor dialogs | Move the cursor by character or rendered line |
@@ -246,7 +248,16 @@ Diff review ranges:
 - Press `c` after ending a range to post an inline review comment for the selected range.
 - With the mouse, single click selects one diff line. Double click begins a range, then single click the end line to complete it.
 - Press `s` to open the review summary editor, use `Tab` or `1` / `2` / `3` to choose comment, request changes, or approve, then press `Ctrl+Enter` or `Ctrl+O` to submit.
-- Press `Ctrl+P` in the review summary editor to create a pending review draft, then press `s` later to submit it or `D` to discard it.
+- Press `Ctrl+P` in the review summary editor to create a pending review draft, then press `s` later to submit it or `Ctrl+D` to discard it.
+
+Pending reviews:
+
+- ghr loads your pending review on a PR from GitHub, including one started on github.com or through `gh`. Its comments show inline in the diff and in the conversation with a `pending` badge, and the diff header shows the comment count with the `s` / `Ctrl+D` hints.
+- While a PR's conversation or diff is shown, ghr reloads the pending review every `pending_review_refresh_seconds` so comments added elsewhere appear. The reload waits while a comment dialog is open.
+- Inline comments and replies either join your pending review or post directly. The comment dialog title shows the target and `Ctrl+T` switches it; the choice applies to later comments on the same PR until ghr exits. The first `c` on a PR asks which to use unless `review_comment_target` is set.
+- GitHub rejects direct review comments and replies while you have a pending review, so the target stays on the pending review until you submit it with `s` or discard it with `Ctrl+D`.
+- Pending review comments always target the latest commit; select `All commits` with `V` to add one.
+- `e` edits a pending comment and `x` in the diff deletes one. `Ctrl+P` saves the summary on an existing pending review. GitHub cannot store a summary on a pending review that started without one, so ghr keeps that summary and sends it on submit. A pending review with comments can be submitted as a comment without a summary.
 
 Local PR checkout:
 
@@ -337,6 +348,8 @@ refetch_interval_seconds = 60
 include_read_notifications = true
 diff_layout = "unified"
 diff_side_by_side_min_width = 120
+review_comment_target = "pending"
+pending_review_refresh_seconds = 15
 
 [[pr_sections]]
 title = "Needs Attention"
@@ -380,6 +393,7 @@ Set `theme` to `"auto"`, `"dark"`, or `"light"` to switch the base TUI palette. 
 Set `log_level` to `trace`, `debug`, `info`, `warn`, or `error`. In `debug` mode, direct GitHub API and `gh` / `gh api` requests plus UI focus/view changes and mouse clicks are written to `~/.ghr/ghr.log`. Failed API requests, failed `gh` executions, and non-zero `gh` results are logged at `error` level, so they are visible with the default `info` log level. The `Log` command also keeps an in-memory list of recent direct API and `gh` calls for the current session, including response errors and GitHub rate-limit failures. `RUST_LOG` still overrides this config value when it is set.
 
 Set `diff_layout` to `"unified"` or `"side-by-side"` to choose how PR diffs open; `w` switches layouts for the session. Side-by-side shows removed lines on the left and added lines on the right, and needs a Details pane at least `diff_side_by_side_min_width` columns wide (default 120); narrower panes show the unified layout. Review lines keep the same order in both layouts, so `j`/`k` move through a change block's removed lines before its added lines.
+Set `review_comment_target` to `"pending"` or `"direct"` to choose where inline review comments and replies go on a PR without a pending review; leave it unset to be asked on the first comment. `pending_review_refresh_seconds` (default 15) sets how often an open PR's pending review is reloaded; `0` turns the reload off.
 
 `pr_per_page` and `issue_per_page` control the page size used for PR and issue search sections. Use `[` and `]` in the list to load adjacent GitHub result pages.
 

@@ -252,6 +252,14 @@ pub(super) fn comment_pending_dialog(mode: &PendingCommentMode) -> MessageDialog
             "Posting Comment",
             "Waiting for GitHub to accept the comment...",
         ),
+        PendingCommentMode::ReviewReply {
+            pending_parent: Some(_),
+            ..
+        }
+        | PendingCommentMode::Review { pending: true, .. } => info_message_dialog(
+            "Adding to Pending Review",
+            "Waiting for GitHub to add the comment to your pending review...",
+        ),
         PendingCommentMode::ReviewReply { .. } => info_message_dialog(
             "Posting Review Reply",
             "Waiting for GitHub to accept the review reply...",
