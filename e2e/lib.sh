@@ -83,3 +83,45 @@ e2e_snap() {
 e2e_stop() { rex block close "$(e2e_block "$1")" >/dev/null 2>&1 || true; }
 
 e2e_pass() { printf 'PASS %s\n' "$1"; }
+
+# e2e_after CASE ANCHOR TARGET [LINES]: TARGET matches within LINES lines after the first line
+# matching ANCHOR. Checks that an inline comment sits under the diff line it belongs to.
+e2e_after() {
+  local name="$1" anchor="$2" target="$3" lines="${4:-4}" screen at
+  screen=$(e2e_screen "$name")
+  at=$(printf '%s\n' "$screen" | grep -n -E -m 1 -- "$anchor" | cut -d: -f1 || true)
+  [ -n "$at" ] || e2e_fail "$name" "no line matches /$anchor/"
+  if ! printf '%s\n' "$screen" | sed -n "$((at + 1)),$((at + lines))p" | grep -E -q -- "$target"; then
+    e2e_fail "$name" "/$target/ is not within $lines lines after /$anchor/"
+  fi
+}
+
+# e2e_select_comment CASE BODY: press n until the selected comment (marked with the selection
+# arrow) is the one whose body matches BODY. A selected review comment shows its diff hunk above
+# the body, so the body can be several lines below the arrow.
+e2e_select_comment() {
+  local name="$1" tries
+  for tries in $(seq 1 16); do
+    if e2e_screen "$name" | E2E_BODY="$2" awk '
+        /▸/ { stop = NR + 14 }
+        NR <= stop && $0 ~ ENVIRON["E2E_BODY"] { ok = 1 }
+        END { exit ok ? 0 : 1 }'; then
+      return 0
+    fi
+    e2e_keys "$name" n
+    sleep 0.5
+  done
+  e2e_fail "$name" "could not select the comment /$2/"
+}
+
+# e2e_gone CASE PATTERN [TIMEOUT]: poll the screen until the extended regex no longer matches.
+e2e_gone() {
+  local name="$1" pattern="$2" timeout="${3:-$E2E_TIMEOUT}" start
+  start=$(date +%s)
+  while e2e_screen "$name" | grep -E -q -- "$pattern"; do
+    if [ $(($(date +%s) - start)) -ge "$timeout" ]; then
+      e2e_fail "$name" "still showing /$pattern/ after ${timeout}s"
+    fi
+    sleep 0.5
+  done
+}
