@@ -97,14 +97,16 @@ e2e_after() {
 }
 
 # e2e_select_comment CASE BODY: press n until the selected comment (marked with the selection
-# arrow) is the one whose body matches BODY. A selected review comment shows its diff hunk above
-# the body, so the body can be several lines below the arrow.
+# arrow) is the one whose body matches BODY. A selected review comment in Conversation shows its
+# diff hunk above the body, so the search runs from the arrow to the next comment header, whose
+# action links include "open".
 e2e_select_comment() {
   local name="$1" tries
   for tries in $(seq 1 16); do
     if e2e_screen "$name" | E2E_BODY="$2" awk '
-        /▸/ { stop = NR + 14 }
-        NR <= stop && $0 ~ ENVIRON["E2E_BODY"] { ok = 1 }
+        /▸/ { inside = 1; stop = NR + 14; next }
+        inside && /  open  / { inside = 0 }
+        inside && NR <= stop && $0 ~ ENVIRON["E2E_BODY"] { ok = 1 }
         END { exit ok ? 0 : 1 }'; then
       return 0
     fi
