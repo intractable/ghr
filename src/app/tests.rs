@@ -17116,8 +17116,9 @@ fn pending_review_submit_and_discard_use_local_pending_review() {
 
     app.review_submit_running = false;
     app.review_submit_dialog = None;
+    app.start_pending_review_discard_dialog();
     let mut discarded = None;
-    app.discard_pending_review_with_submit(|item, review_id| {
+    app.handle_pending_review_discard_key_with_submit(key(KeyCode::Enter), |item, review_id| {
         discarded = Some((item.id, review_id));
     });
 

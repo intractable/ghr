@@ -110,6 +110,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut AppState, paths: &Paths) {
     if let Some(dialog) = &app.review_comment_delete_dialog {
         draw_review_comment_delete_dialog(frame, dialog, area);
     }
+    if let Some(dialog) = &app.pending_review_discard_dialog {
+        draw_pending_review_discard_dialog(frame, dialog, area);
+    }
 }
 
 fn draw_view_tabs(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
