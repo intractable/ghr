@@ -1,2 +1,4 @@
 /target
 /result
+/.sandbox/
+/.ghr-test/
