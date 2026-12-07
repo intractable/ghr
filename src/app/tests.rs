@@ -67,6 +67,12 @@ impl AppState {
     }
 }
 
+fn direct_review_comment_config() -> Config {
+    let mut config = Config::default();
+    config.defaults.review_comment_target = Some(ReviewCommentTarget::Direct);
+    config
+}
+
 fn rendered_line_without_block_copy(document: &DetailsDocument, line_index: usize) -> String {
     let rendered = document.lines[line_index].to_string();
     let Some(copy_exclusion) = document.copy_exclusions.iter().find(|exclusion| {
@@ -476,6 +482,9 @@ fn diff_details_render_inline_review_comments_below_target_line() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     };
     let mut parent = comment(
         "alice",
@@ -611,6 +620,9 @@ fn text_selection_mode_omits_inline_thread_markers() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     };
     let mut parent = comment("alice", "Please keep this inline.", None);
     parent.id = Some(1);
@@ -674,6 +686,9 @@ fn diff_mode_can_hide_inline_review_comment_bodies_but_keeps_markers() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -745,6 +760,9 @@ fn clicking_hidden_diff_inline_comment_marker_reveals_that_thread() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -815,6 +833,9 @@ fn mouse_clicking_hidden_diff_inline_comment_marker_toggles_that_thread() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -917,6 +938,9 @@ fn mouse_clicking_inline_comment_author_opens_profile() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![comment]));
@@ -990,6 +1014,9 @@ fn diff_details_render_resolved_and_outdated_review_comment_states() {
         diff_hunk: None,
         is_resolved: true,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     let mut outdated = comment("bob", "This pointed at an old line.", None);
     outdated.id = Some(2);
@@ -1007,6 +1034,9 @@ fn diff_details_render_resolved_and_outdated_review_comment_states() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: true,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details.insert(
         "1".to_string(),
@@ -1370,6 +1400,9 @@ fn n_and_p_focus_comments_in_diff_details() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     let mut second = comment("bob", "second inline", None);
     second.review = Some(crate::model::ReviewCommentPreview {
@@ -1386,6 +1419,9 @@ fn n_and_p_focus_comments_in_diff_details() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.show_diff();
     app.focus_details();
@@ -1454,6 +1490,9 @@ fn n_and_p_reveal_hidden_diff_inline_comment_threads_one_at_a_time() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     let mut second = comment("bob", "second hidden inline", None);
     second.review = Some(crate::model::ReviewCommentPreview {
@@ -1470,6 +1509,9 @@ fn n_and_p_reveal_hidden_diff_inline_comment_threads_one_at_a_time() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.show_diff();
     app.focus_details();
@@ -1769,8 +1811,9 @@ fn p_from_first_comment_focuses_pr_or_issue_details_body() {
 #[test]
 fn m_marks_diff_range_for_review_comment() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let config = Config::default();
+    let config = direct_review_comment_config();
     let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
     app.show_diff();
     app.focus_details();
@@ -1850,8 +1893,9 @@ fn m_marks_diff_range_for_review_comment() {
 #[test]
 fn mixed_side_diff_range_creates_review_comment_target() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let config = Config::default();
+    let config = direct_review_comment_config();
     let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
     app.show_diff();
     app.focus_details();
@@ -2324,6 +2368,7 @@ fn commit_review_drafts_reopen_only_for_the_same_selection() {
     let store = SnapshotStore::new(paths.db_path.clone());
     store.init().expect("init store");
     let mut app = commit_diff_test_app();
+    app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
     let scopes = [
         (None, "PR draft"),
         (
@@ -2842,6 +2887,9 @@ diff --git a/src/github.rs b/src/github.rs
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     let mut app_reply = comment("bob", "reply", None);
     app_reply.id = Some(2);
@@ -2862,6 +2910,9 @@ diff --git a/src/github.rs b/src/github.rs
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     let counts = diff_file_comment_counts(&diff, &[app_comment, app_reply, github_comment]);
     let entries = diff_tree_entries_with_comment_counts(&diff, &counts);
@@ -3077,8 +3128,9 @@ fn m_restores_mouse_capture_even_in_diff_mode() {
 #[test]
 fn c_in_diff_file_list_opens_review_comment_dialog() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let config = Config::default();
+    let config = direct_review_comment_config();
     let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
     app.show_diff();
     app.focus_list();
@@ -4473,6 +4525,7 @@ fn comments_loaded_records_item_updated_at_for_cache_freshness() {
             }),
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: vec![comment("alice", "fresh comment", None)],
         }),
     });
@@ -4527,6 +4580,7 @@ fn comments_loaded_uses_notification_updated_at_when_it_is_newer_than_linked_ite
             }),
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: vec![comment("rust-bors[bot]", "fresh", None)],
         }),
     });
@@ -4571,6 +4625,7 @@ fn comment_metadata_updated_at_marks_unseen_when_not_focused() {
             }),
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: vec![comment("alice", "old", None), comment("bob", "new", None)],
         }),
     });
@@ -10709,6 +10764,7 @@ fn comments_loaded_updates_details_milestone_metadata() {
                 title: "next-release".to_string(),
             })),
             comments: Vec::new(),
+            pending_review: None,
         }),
     });
 
@@ -10766,6 +10822,7 @@ fn comments_loaded_updates_issue_linked_pull_requests_metadata() {
             }),
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: Vec::new(),
         }),
     });
@@ -10829,6 +10886,7 @@ fn comments_loaded_updates_pull_request_linked_issues_metadata() {
             }),
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: Vec::new(),
         }),
     });
@@ -10862,6 +10920,7 @@ fn comments_loaded_preserves_item_reactions_and_milestone_when_details_are_unkno
             item_metadata: None,
             item_reactions: None,
             item_milestone: None,
+            pending_review: None,
             comments: Vec::new(),
         }),
     });
@@ -10909,6 +10968,7 @@ fn comments_loaded_updates_inbox_notification_description_from_lazy_metadata() {
             }),
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: Vec::new(),
         }),
     });
@@ -12410,6 +12470,9 @@ fn selected_details_text_uses_segment_copy_metadata() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     };
     parent.review = Some(review.clone());
     child.review = Some(review);
@@ -13321,6 +13384,9 @@ fn review_replies_render_under_parent_comment() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     };
     let mut parent = comment("alice", "parent review", None);
     parent.id = Some(1);
@@ -13464,6 +13530,9 @@ fn details_comments_show_inline_review_location() {
             ),
             is_resolved: false,
             is_outdated: false,
+            is_pending: false,
+            node_id: None,
+            viewer_can_delete: None,
         });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -13523,6 +13592,9 @@ fn details_comments_keep_long_inline_review_metadata_on_own_line() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: true,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -13590,6 +13662,9 @@ fn inline_review_context_can_fall_back_to_original_line() {
         diff_hunk: Some(diff_hunk),
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -13852,6 +13927,7 @@ fn edit_action_opens_dialog_prefilled_with_comment_body() {
             comment_index: 0,
             comment_id: 42,
             is_review: false,
+            pending_node_id: None,
         }
     );
     assert_eq!(dialog.body, "Original body");
@@ -14508,6 +14584,7 @@ fn e_key_edits_selected_comment_from_details() {
             comment_index: 0,
             comment_id: 42,
             is_review: false,
+            pending_node_id: None,
         })
     );
     assert_eq!(app.status, "editing comment");
@@ -14544,6 +14621,7 @@ fn e_key_edits_selected_issue_comment_from_details() {
             comment_index: 0,
             comment_id: 84,
             is_review: false,
+            pending_node_id: None,
         })
     );
     assert_eq!(app.status, "editing comment");
@@ -14567,6 +14645,7 @@ fn start_edit_selected_comment_dialog_uses_github_update_permission() {
             comment_index: 0,
             comment_id: 42,
             is_review: false,
+            pending_node_id: None,
         })
     );
 }
@@ -17005,7 +17084,10 @@ fn pending_review_submit_and_discard_use_local_pending_review() {
         "1".to_string(),
         PendingReviewState {
             review_id: 77,
+            node_id: "PRR_77".to_string(),
             body: "draft summary".to_string(),
+            comment_count: 0,
+            unsaved_summary: None,
         },
     );
 
@@ -19435,6 +19517,7 @@ fn ctrl_enter_in_edit_dialog_submits_update() {
                 comment_index: 0,
                 comment_id: 42,
                 is_review: false,
+                pending_node_id: None,
             }
         ))
     );
@@ -19458,6 +19541,9 @@ fn inline_review_comment_edit_uses_review_edit_mode() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -19470,6 +19556,7 @@ fn inline_review_comment_edit_uses_review_edit_mode() {
             comment_index: 0,
             comment_id: 88,
             is_review: true,
+            pending_node_id: None,
         })
     );
 }
@@ -19477,6 +19564,7 @@ fn inline_review_comment_edit_uses_review_edit_mode() {
 #[test]
 fn ctrl_enter_in_inline_review_reply_submits_review_reply() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
     let mut inline = comment(
         "alice",
         "inline question",
@@ -19497,6 +19585,9 @@ fn ctrl_enter_in_inline_review_reply_submits_review_reply() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     app.details
         .insert("1".to_string(), DetailState::Loaded(vec![inline]));
@@ -19531,7 +19622,10 @@ fn ctrl_enter_in_inline_review_reply_submits_review_reply() {
         Some((
             "1".to_string(),
             "reply inline".to_string(),
-            PendingCommentMode::ReviewReply { comment_id: 88 }
+            PendingCommentMode::ReviewReply {
+                comment_id: 88,
+                pending_parent: None,
+            }
         ))
     );
 }
@@ -19539,8 +19633,9 @@ fn ctrl_enter_in_inline_review_reply_submits_review_reply() {
 #[test]
 fn c_in_diff_details_opens_review_comment_dialog_and_a_opens_normal_comment() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
     let (tx, _rx) = mpsc::unbounded_channel();
-    let config = Config::default();
+    let config = direct_review_comment_config();
     let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
     app.show_diff();
     app.diffs.insert(
@@ -19660,6 +19755,7 @@ fn ctrl_enter_in_review_dialog_submits_review_comment() {
         ),
     ] {
         let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+        app.review_comment_target_default = Some(ReviewCommentTarget::Direct);
         app.select_commit_selection(selection.clone());
         app.diffs.insert(
             app.diff_scope_key("1"),
@@ -19728,7 +19824,8 @@ fn ctrl_enter_in_review_dialog_submits_review_comment() {
                         start_line: range.then_some(1),
                         start_side: range.then_some(DiffReviewSide::Left),
                         preview: if range { "2 lines selected" } else { "new" }.to_string(),
-                    }
+                    },
+                    pending: false,
                 }
             ))
         );
@@ -19787,6 +19884,7 @@ fn stale_comments_refresh_keeps_optimistic_posted_comment_until_api_returns_it()
             item_metadata: None,
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: vec![existing.clone()],
         }),
     });
@@ -19814,6 +19912,7 @@ fn stale_comments_refresh_keeps_optimistic_posted_comment_until_api_returns_it()
             item_metadata: None,
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: vec![existing, posted],
         }),
     });
@@ -19834,6 +19933,7 @@ fn comment_post_failure_opens_result_dialog() {
             mode: CommentDialogMode::New,
             body: EditorText::from_text("draft body"),
             scroll: 0,
+            target: None,
         },
         draft_key: None,
     });
@@ -19866,6 +19966,7 @@ fn comment_update_success_opens_result_dialog() {
         comment_index: 0,
         comment_id: 42,
         is_review: false,
+        pending_node_id: None,
     }));
 
     app.handle_msg(AppMsg::CommentUpdated {
@@ -19875,6 +19976,7 @@ fn comment_update_success_opens_result_dialog() {
             item_metadata: None,
             item_reactions: Some(ReactionSummary::default()),
             item_milestone: Some(None),
+            pending_review: None,
             comments: vec![own_comment(42, "chenyukang", "updated", None)],
         }),
     });
@@ -19906,6 +20008,7 @@ fn comment_update_failure_opens_result_dialog() {
         comment_index: 0,
         comment_id: 42,
         is_review: false,
+        pending_node_id: None,
     }));
 
     app.handle_msg(AppMsg::CommentUpdated {
@@ -20020,6 +20123,7 @@ fn review_thread_resolution_success_refreshes_comments_and_selection() {
             item_metadata: None,
             item_reactions: None,
             item_milestone: None,
+            pending_review: None,
             comments: vec![refreshed],
         }),
     });
@@ -20075,6 +20179,9 @@ fn posted_review_comment_is_rendered_locally_in_diff_mode() {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
 
     app.handle_msg(AppMsg::ReviewCommentPosted {
@@ -20185,6 +20292,7 @@ fn comment_dialog_cursor_tracks_end_of_multiline_body() {
         mode: CommentDialogMode::New,
         body: EditorText::from_text("hello\nworld"),
         scroll: 0,
+        target: None,
     };
     let area = Rect::new(10, 5, 30, 10);
 
@@ -20318,6 +20426,7 @@ fn comment_dialog_area_grows_with_content_until_it_needs_scroll() {
         mode: CommentDialogMode::New,
         body: EditorText::empty(),
         scroll: 0,
+        target: None,
     };
     let medium_body = (1..=18)
         .map(|line| format!("line {line}"))
@@ -20327,6 +20436,7 @@ fn comment_dialog_area_grows_with_content_until_it_needs_scroll() {
         mode: CommentDialogMode::New,
         body: EditorText::from_text(medium_body),
         scroll: 0,
+        target: None,
     };
     let long_body = (1..=100)
         .map(|line| format!("line {line}"))
@@ -20336,6 +20446,7 @@ fn comment_dialog_area_grows_with_content_until_it_needs_scroll() {
         mode: CommentDialogMode::New,
         body: EditorText::from_text(long_body),
         scroll: 0,
+        target: None,
     };
 
     let short_area = comment_dialog_area(&short, area);
@@ -23417,6 +23528,9 @@ fn test_review_comment(id: u64, path: &str) -> CommentPreview {
         diff_hunk: None,
         is_resolved: false,
         is_outdated: false,
+        is_pending: false,
+        node_id: None,
+        viewer_can_delete: None,
     });
     comment
 }

@@ -9,6 +9,8 @@ const DESCRIPTION_BODY_PADDING: usize = 2;
 const BLOCK_COPY_BUTTON_LABEL: &str = "copy";
 const INLINE_COMMENT_MARKER: &str = "💬 ";
 const INLINE_COMMENT_MULTIPLE_MARKER: &str = "💬* ";
+const PENDING_INLINE_COMMENT_MARKER: &str = "📝 ";
+const PENDING_INLINE_COMMENT_MULTIPLE_MARKER: &str = "📝* ";
 const DIFF_TAB_WIDTH: usize = 4;
 
 #[derive(Debug, Clone)]
@@ -256,6 +258,7 @@ pub(super) struct DiffInlineCommentSummary {
     pub(super) count: usize,
     pub(super) has_resolved: bool,
     pub(super) has_outdated: bool,
+    pub(super) has_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1566,6 +1569,9 @@ pub(super) fn build_conversation_document(app: &AppState, width: u16) -> Details
                         },
                     );
                 }
+                if let Some(pending) = app.pending_reviews.get(&item.id) {
+                    push_pending_review_entry(&mut builder, pending);
+                }
             }
             Some(DetailState::Error(error)) => {
                 builder.push_heading("Comments");
@@ -1707,6 +1713,9 @@ pub(super) fn build_diff_document(app: &AppState, width: u16) -> DetailsDocument
             )],
         ),
     ]);
+    if let Some(pending) = app.pending_reviews.get(&item.id) {
+        builder.push_line(pending_review_summary_segments(pending));
+    }
     builder.push_blank();
 
     match app.current_diff() {
@@ -2757,6 +2766,7 @@ pub(super) fn diff_inline_comment_summary(
         };
         summary.has_resolved |= review.is_resolved;
         summary.has_outdated |= review.is_outdated;
+        summary.has_pending |= review.is_pending;
     }
     summary
 }
@@ -2764,6 +2774,14 @@ pub(super) fn diff_inline_comment_summary(
 pub(super) fn diff_inline_comment_marker(
     summary: DiffInlineCommentSummary,
 ) -> (&'static str, Style) {
+    if summary.has_pending {
+        let marker = if summary.count > 9 {
+            PENDING_INLINE_COMMENT_MULTIPLE_MARKER
+        } else {
+            PENDING_INLINE_COMMENT_MARKER
+        };
+        return (marker, review_pending_style());
+    }
     let marker = if summary.count > 9 {
         INLINE_COMMENT_MULTIPLE_MARKER
     } else {
@@ -2923,9 +2941,15 @@ pub(super) fn comment_header_marker(
         return if inline { INLINE_COMMENT_MARKER } else { "  " };
     };
     if inline {
-        return INLINE_COMMENT_MARKER;
+        return if review.is_pending {
+            PENDING_INLINE_COMMENT_MARKER
+        } else {
+            INLINE_COMMENT_MARKER
+        };
     }
-    if review.is_outdated {
+    if review.is_pending {
+        "✎ "
+    } else if review.is_outdated {
         "◌ "
     } else if review.is_resolved {
         "✓ "
@@ -2941,7 +2965,9 @@ pub(super) fn comment_status_marker_style(comment: &CommentPreview, selected: bo
     let Some(review) = &comment.review else {
         return comment_marker_style(false);
     };
-    if review.is_outdated {
+    if review.is_pending {
+        review_pending_style()
+    } else if review.is_outdated {
         review_outdated_style()
     } else if review.is_resolved {
         review_resolved_style()
@@ -2954,6 +2980,10 @@ pub(super) fn append_review_state_segments(
     segments: &mut Vec<DetailSegment>,
     review: &crate::model::ReviewCommentPreview,
 ) {
+    if review.is_pending {
+        segments.push(DetailSegment::raw("  "));
+        segments.push(DetailSegment::styled("pending", review_pending_style()));
+    }
     if review.is_resolved {
         segments.push(DetailSegment::raw("  "));
         segments.push(DetailSegment::styled("resolved", review_resolved_style()));
@@ -6011,6 +6041,46 @@ pub(super) fn review_resolved_style() -> Style {
 
 pub(super) fn review_outdated_style() -> Style {
     active_theme().subtle()
+}
+
+pub(super) fn review_pending_style() -> Style {
+    active_theme()
+        .panel()
+        .fg(active_theme().warning)
+        .add_modifier(Modifier::BOLD)
+}
+
+pub(super) fn pending_review_summary_segments(pending: &PendingReviewState) -> Vec<DetailSegment> {
+    let comments = match pending.comment_count {
+        1 => "1 comment".to_string(),
+        count => format!("{count} comments"),
+    };
+    vec![
+        DetailSegment::styled("pending review", review_pending_style()),
+        DetailSegment::raw(format!(": {comments}  ")),
+        DetailSegment::styled("s", active_theme().panel().fg(active_theme().action)),
+        DetailSegment::raw(" submit  "),
+        DetailSegment::styled("Ctrl+D", active_theme().panel().fg(active_theme().action)),
+        DetailSegment::raw(" discard"),
+    ]
+}
+
+fn push_pending_review_entry(builder: &mut DetailsBuilder, pending: &PendingReviewState) {
+    builder.push_blank();
+    builder.push_line(pending_review_summary_segments(pending));
+    let summary = pending.summary().trim();
+    if !summary.is_empty() {
+        builder.push_markdown_block_prefixed(
+            summary,
+            "",
+            usize::MAX,
+            usize::MAX,
+            MarkdownRenderOptions {
+                prefix: vec![DetailSegment::styled_chrome("  ", comment_thread_style())],
+                right_padding: 0,
+            },
+        );
+    }
 }
 
 pub(super) fn comment_author_style(selected: bool) -> Style {

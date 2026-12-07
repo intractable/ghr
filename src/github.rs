@@ -95,6 +95,23 @@ pub struct CommentFetchResult {
     pub item_reactions: Option<ReactionSummary>,
     pub item_milestone: Option<Option<Milestone>>,
     pub comments: Vec<CommentPreview>,
+    /// `None` when the pending review could not be loaded; `Some(None)` when there is none.
+    pub pending_review: Option<Option<PendingReview>>,
+}
+
+/// The viewer's pending review. GitHub allows one per user per pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingReview {
+    pub review_id: u64,
+    pub node_id: String,
+    pub body: String,
+    pub comment_count: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PendingReviewSnapshot {
+    pub review: Option<PendingReview>,
+    pub comments: Vec<CommentPreview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,6 +431,7 @@ struct IssueCommentRaw {
 
 #[derive(Debug, Deserialize)]
 struct PullRequestReviewCommentRaw {
+    node_id: Option<String>,
     commit_id: Option<String>,
     original_commit_id: Option<String>,
     id: Option<u64>,
@@ -477,13 +495,20 @@ struct ReviewThreadState {
     is_resolved: bool,
     is_outdated: bool,
     viewer_can_update: Option<bool>,
+    viewer_can_delete: Option<bool>,
 }
 
-impl ReviewThreadState {
-    fn with_viewer_can_update(mut self, viewer_can_update: Option<bool>) -> Self {
-        self.viewer_can_update = viewer_can_update;
-        self
-    }
+struct ReviewThreadsFetch {
+    states: HashMap<u64, ReviewThreadState>,
+    pending: PendingReviewSnapshot,
+}
+
+struct ReviewThreadsPage {
+    states: HashMap<u64, ReviewThreadState>,
+    pending_review: Option<PendingReview>,
+    pending_comments: Vec<CommentPreview>,
+    has_next_page: bool,
+    end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -507,6 +532,27 @@ struct PullRequestReviewThreadsRepositoryRaw {
 #[serde(rename_all = "camelCase")]
 struct PullRequestReviewThreadsPullRequestRaw {
     review_threads: PullRequestReviewThreadConnectionRaw,
+    reviews: Option<PendingReviewConnectionRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PendingReviewConnectionRaw {
+    nodes: Option<Vec<PendingReviewRaw>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingReviewRaw {
+    id: String,
+    database_id: Option<u64>,
+    body: Option<String>,
+    comments: Option<GraphQlTotalCountRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlTotalCountRaw {
+    total_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -522,6 +568,14 @@ struct PullRequestReviewThreadRaw {
     id: Option<String>,
     is_resolved: bool,
     is_outdated: bool,
+    path: Option<String>,
+    line: Option<u64>,
+    start_line: Option<u64>,
+    original_line: Option<u64>,
+    original_start_line: Option<u64>,
+    diff_side: Option<String>,
+    start_diff_side: Option<String>,
+    subject_type: Option<String>,
     comments: PullRequestReviewThreadCommentConnectionRaw,
 }
 
@@ -533,8 +587,31 @@ struct PullRequestReviewThreadCommentConnectionRaw {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PullRequestReviewThreadCommentRaw {
+    id: Option<String>,
     database_id: Option<u64>,
     viewer_can_update: Option<bool>,
+    viewer_can_delete: Option<bool>,
+    state: Option<String>,
+    body: Option<String>,
+    url: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    author: Option<SearchAuthorRaw>,
+    reply_to: Option<GraphQlDatabaseIdRaw>,
+    diff_hunk: Option<String>,
+    commit: Option<GraphQlCommitOidRaw>,
+    original_commit: Option<GraphQlCommitOidRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlDatabaseIdRaw {
+    database_id: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlCommitOidRaw {
+    oid: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1751,6 +1828,7 @@ pub async fn fetch_comments(
             item_metadata: None,
             item_reactions: None,
             item_milestone: None,
+            pending_review: None,
             comments: Vec::new(),
         }),
     }
@@ -1842,6 +1920,7 @@ pub async fn fetch_issue_comments(repository: &str, number: u64) -> Result<Comme
             viewer_login.as_deref(),
             &comment_permissions,
         )?,
+        pending_review: None,
     })
 }
 
@@ -2075,7 +2154,7 @@ pub async fn fetch_pull_request_comments(
     let issue_comment_permissions =
         fetch_issue_comment_permissions(repository, number, ItemKind::PullRequest);
     let review_comments = fetch_pull_request_review_comments_output(repository, number);
-    let review_thread_states = fetch_pull_request_review_thread_states(repository, number);
+    let review_threads = fetch_pull_request_review_threads(repository, number);
     let timeline = fetch_pull_request_timeline_output(repository, number);
     let viewer_login = comment_viewer_login("pull request comment ownership");
     let viewer_subscription =
@@ -2086,7 +2165,7 @@ pub async fn fetch_pull_request_comments(
         issue_output,
         issue_comment_permissions,
         review_output,
-        review_thread_states,
+        review_threads,
         timeline_output,
         viewer_login,
         viewer_subscription,
@@ -2096,7 +2175,7 @@ pub async fn fetch_pull_request_comments(
         issue_comments,
         issue_comment_permissions,
         review_comments,
-        review_thread_states,
+        review_threads,
         timeline,
         viewer_login,
         viewer_subscription
@@ -2114,8 +2193,8 @@ pub async fn fetch_pull_request_comments(
             HashMap::new()
         }
     };
-    let review_thread_states = match review_thread_states {
-        Ok(states) => states,
+    let (review_thread_states, pending) = match review_threads {
+        Ok(fetch) => (fetch.states, Some(fetch.pending)),
         Err(error) => {
             warn!(
                 error = %error,
@@ -2123,7 +2202,7 @@ pub async fn fetch_pull_request_comments(
                 number,
                 "failed to load pull request review thread states"
             );
-            HashMap::new()
+            (HashMap::new(), None)
         }
     };
     let mut issue_details = match issue_details {
@@ -2167,6 +2246,10 @@ pub async fn fetch_pull_request_comments(
         issue_output.map_err(|error| error.to_string()),
         review_output.map_err(|error| error.to_string()),
     )?;
+    let pending_review = pending.map(|pending| {
+        comments.extend(pending.comments);
+        pending.review
+    });
     match timeline_output {
         Ok(output) => {
             match parse_pull_request_timeline_commit_activities(
@@ -2218,6 +2301,7 @@ pub async fn fetch_pull_request_comments(
         item_reactions,
         item_milestone,
         comments,
+        pending_review,
     })
 }
 
@@ -2361,15 +2445,20 @@ fn paginated_api_page_path(path: &str, page: usize) -> String {
     format!("{path}{separator}page={}", page.max(1))
 }
 
-async fn fetch_pull_request_review_thread_states(
-    repository: &str,
-    number: u64,
-) -> Result<HashMap<u64, ReviewThreadState>> {
-    let (owner, name) = split_repository(repository)?;
-    let query = r#"
+const PULL_REQUEST_REVIEW_THREADS_QUERY: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      reviews(states: PENDING, first: 1) {
+        nodes {
+          id
+          databaseId
+          body
+          comments {
+            totalCount
+          }
+        }
+      }
       reviewThreads(first: 100, after: $cursor) {
         pageInfo {
           hasNextPage
@@ -2379,10 +2468,38 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
           id
           isResolved
           isOutdated
+          path
+          line
+          startLine
+          originalLine
+          originalStartLine
+          diffSide
+          startDiffSide
+          subjectType
           comments(first: 100) {
             nodes {
+              id
               databaseId
               viewerCanUpdate
+              viewerCanDelete
+              state
+              body
+              url
+              createdAt
+              updatedAt
+              author {
+                login
+              }
+              replyTo {
+                databaseId
+              }
+              diffHunk
+              commit {
+                oid
+              }
+              originalCommit {
+                oid
+              }
             }
           }
         }
@@ -2391,41 +2508,74 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   }
 }
 "#;
+
+/// Loads thread state for every review comment and the viewer's pending review, whose
+/// comments REST `/pulls/{n}/comments` never returns.
+async fn fetch_pull_request_review_threads(
+    repository: &str,
+    number: u64,
+) -> Result<ReviewThreadsFetch> {
+    let (owner, name) = split_repository(repository)?;
     let mut cursor = None;
     let mut states = HashMap::new();
+    let mut pending = PendingReviewSnapshot::default();
+    let mut first_page = true;
 
     loop {
-        let mut args = vec![
-            "api".to_string(),
-            "graphql".to_string(),
-            "-f".to_string(),
-            format!("query={query}"),
-            "-F".to_string(),
-            format!("owner={owner}"),
-            "-F".to_string(),
-            format!("name={name}"),
-            "-F".to_string(),
-            format!("number={number}"),
-        ];
-        if let Some(cursor) = &cursor {
-            args.push("-F".to_string());
-            args.push(format!("cursor={cursor}"));
-        }
-
+        let args = pull_request_review_threads_args(owner, name, number, cursor.as_deref());
         let output = run_gh_json(&args).await?;
-        let (page_states, has_next_page, end_cursor) =
-            parse_pull_request_review_thread_states_page(&output, repository, number)?;
-        states.extend(page_states);
-        if !has_next_page {
+        let page = parse_pull_request_review_threads_page(&output, repository, number)?;
+        states.extend(page.states);
+        pending.comments.extend(page.pending_comments);
+        if first_page {
+            pending.review = page.pending_review;
+            first_page = false;
+        }
+        if !page.has_next_page {
             break;
         }
-        let Some(next_cursor) = end_cursor else {
+        let Some(next_cursor) = page.end_cursor else {
             break;
         };
         cursor = Some(next_cursor);
     }
 
-    Ok(states)
+    pending.comments.sort_by_key(|comment| comment.created_at);
+    Ok(ReviewThreadsFetch { states, pending })
+}
+
+fn pull_request_review_threads_args(
+    owner: &str,
+    name: &str,
+    number: u64,
+    cursor: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "api".to_string(),
+        "graphql".to_string(),
+        "-f".to_string(),
+        format!("query={PULL_REQUEST_REVIEW_THREADS_QUERY}"),
+        "-F".to_string(),
+        format!("owner={owner}"),
+        "-F".to_string(),
+        format!("name={name}"),
+        "-F".to_string(),
+        format!("number={number}"),
+    ];
+    if let Some(cursor) = cursor {
+        args.push("-F".to_string());
+        args.push(format!("cursor={cursor}"));
+    }
+    args
+}
+
+pub async fn fetch_pull_request_pending_review(
+    repository: &str,
+    number: u64,
+) -> Result<PendingReviewSnapshot> {
+    Ok(fetch_pull_request_review_threads(repository, number)
+        .await?
+        .pending)
 }
 
 async fn comment_viewer_login(context: &'static str) -> Option<String> {
@@ -3102,6 +3252,8 @@ impl PullRequestReviewEvent {
 #[derive(Debug, Deserialize)]
 struct PullRequestReviewRaw {
     id: u64,
+    node_id: Option<String>,
+    body: Option<String>,
 }
 
 pub async fn post_pull_request_review_comment(
@@ -3165,14 +3317,19 @@ pub async fn create_pending_pull_request_review(
     repository: &str,
     number: u64,
     body: &str,
-) -> Result<u64> {
+) -> Result<PendingReview> {
     let args = create_pull_request_review_args(repository, number, None, body);
     let output = run_gh_json(&args)
         .await
         .with_context(|| format!("failed to create pending review for {repository}#{number}"))?;
     let review = serde_json::from_str::<PullRequestReviewRaw>(&output)
         .with_context(|| format!("failed to parse pending review for {repository}#{number}"))?;
-    Ok(review.id)
+    Ok(PendingReview {
+        review_id: review.id,
+        node_id: review.node_id.unwrap_or_default(),
+        body: review.body.unwrap_or_default(),
+        comment_count: 0,
+    })
 }
 
 pub async fn submit_pull_request_review(
@@ -3378,6 +3535,483 @@ pub async fn edit_pull_request_review_comment(
     ])
     .await
     .with_context(|| format!("failed to edit review comment {comment_id} in {repository}"))?;
+    Ok(())
+}
+
+const ADD_PULL_REQUEST_REVIEW_THREAD_MUTATION: &str = r#"
+mutation($pullRequestId: ID!, $path: String!, $body: String!, $line: Int!, $side: DiffSide!, $startLine: Int, $startSide: DiffSide) {
+  addPullRequestReviewThread(input: {pullRequestId: $pullRequestId, path: $path, body: $body, line: $line, side: $side, startLine: $startLine, startSide: $startSide}) {
+    thread {
+      id
+      isResolved
+      isOutdated
+      path
+      line
+      startLine
+      originalLine
+      originalStartLine
+      diffSide
+      startDiffSide
+      subjectType
+      comments(first: 1) {
+        nodes {
+          id
+          databaseId
+          viewerCanUpdate
+          viewerCanDelete
+          state
+          body
+          url
+          createdAt
+          updatedAt
+          author {
+            login
+          }
+          replyTo {
+            databaseId
+          }
+          diffHunk
+          commit {
+            oid
+          }
+          originalCommit {
+            oid
+          }
+        }
+      }
+    }
+  }
+}
+"#;
+
+const ADD_PULL_REQUEST_REVIEW_THREAD_REPLY_MUTATION: &str = r#"
+mutation($pullRequestReviewId: ID!, $threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewId: $pullRequestReviewId, pullRequestReviewThreadId: $threadId, body: $body}) {
+    comment {
+      id
+      databaseId
+      viewerCanUpdate
+      viewerCanDelete
+      body
+      url
+      createdAt
+      updatedAt
+      author {
+        login
+      }
+      replyTo {
+        databaseId
+      }
+      diffHunk
+      commit {
+        oid
+      }
+      originalCommit {
+        oid
+      }
+    }
+  }
+}
+"#;
+
+const PULL_REQUEST_REVIEW_IDS_QUERY: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id
+      reviews(states: PENDING, first: 1) {
+        nodes {
+          id
+        }
+      }
+    }
+  }
+}
+"#;
+
+const ADD_PENDING_PULL_REQUEST_REVIEW_MUTATION: &str = r#"
+mutation($pullRequestId: ID!) {
+  addPullRequestReview(input: {pullRequestId: $pullRequestId}) {
+    pullRequestReview {
+      id
+    }
+  }
+}
+"#;
+
+const UPDATE_PULL_REQUEST_REVIEW_COMMENT_MUTATION: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReviewComment(input: {pullRequestReviewCommentId: $id, body: $body}) {
+    pullRequestReviewComment {
+      id
+    }
+  }
+}
+"#;
+
+const DELETE_PULL_REQUEST_REVIEW_COMMENT_MUTATION: &str = r#"
+mutation($id: ID!) {
+  deletePullRequestReviewComment(input: {id: $id}) {
+    pullRequestReviewComment {
+      id
+    }
+  }
+}
+"#;
+
+const UPDATE_PULL_REQUEST_REVIEW_MUTATION: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReview(input: {pullRequestReviewId: $id, body: $body}) {
+    pullRequestReview {
+      id
+    }
+  }
+}
+"#;
+
+#[derive(Debug, Deserialize)]
+struct GraphQlDataRaw<T> {
+    data: T,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddReviewThreadDataRaw {
+    add_pull_request_review_thread: Option<AddReviewThreadPayloadRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddReviewThreadPayloadRaw {
+    thread: Option<PullRequestReviewThreadRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddReviewThreadReplyDataRaw {
+    add_pull_request_review_thread_reply: Option<AddReviewThreadReplyPayloadRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddReviewThreadReplyPayloadRaw {
+    comment: Option<PullRequestReviewThreadCommentRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullRequestReviewIdsDataRaw {
+    repository: Option<PullRequestReviewIdsRepositoryRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestReviewIdsRepositoryRaw {
+    pull_request: Option<PullRequestReviewIdsRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullRequestReviewIdsRaw {
+    id: String,
+    reviews: Option<PullRequestReviewIdConnectionRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullRequestReviewIdConnectionRaw {
+    nodes: Option<Vec<GraphQlNodeIdRaw>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlNodeIdRaw {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddPendingReviewDataRaw {
+    add_pull_request_review: Option<AddPendingReviewPayloadRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddPendingReviewPayloadRaw {
+    pull_request_review: Option<GraphQlNodeIdRaw>,
+}
+
+/// `-f` keeps comment text raw; `-F` would read a body starting with `@` as a file path.
+fn graphql_args(query: &str, strings: &[(&str, &str)], ints: &[(&str, usize)]) -> Vec<String> {
+    let mut args = vec![
+        "api".to_string(),
+        "graphql".to_string(),
+        "-f".to_string(),
+        format!("query={query}"),
+    ];
+    for (name, value) in strings {
+        args.push("-f".to_string());
+        args.push(format!("{name}={value}"));
+    }
+    for (name, value) in ints {
+        args.push("-F".to_string());
+        args.push(format!("{name}={value}"));
+    }
+    args
+}
+
+fn add_pull_request_review_thread_args(
+    pull_request_id: &str,
+    target: PullRequestReviewCommentTarget<'_>,
+    body: &str,
+) -> Vec<String> {
+    let mut strings = vec![
+        ("pullRequestId", pull_request_id),
+        ("path", target.path),
+        ("body", body),
+        ("side", target.side),
+    ];
+    let mut ints = vec![("line", target.line)];
+    if let Some(start_line) = target.start_line {
+        ints.push(("startLine", start_line));
+        strings.push(("startSide", target.start_side.unwrap_or(target.side)));
+    }
+    graphql_args(ADD_PULL_REQUEST_REVIEW_THREAD_MUTATION, &strings, &ints)
+}
+
+fn add_pull_request_review_thread_reply_args(
+    pull_request_review_id: &str,
+    thread_id: &str,
+    body: &str,
+) -> Vec<String> {
+    graphql_args(
+        ADD_PULL_REQUEST_REVIEW_THREAD_REPLY_MUTATION,
+        &[
+            ("pullRequestReviewId", pull_request_review_id),
+            ("threadId", thread_id),
+            ("body", body),
+        ],
+        &[],
+    )
+}
+
+fn pull_request_review_ids_args(owner: &str, name: &str, number: u64) -> Vec<String> {
+    graphql_args(
+        PULL_REQUEST_REVIEW_IDS_QUERY,
+        &[("owner", owner), ("name", name)],
+        &[("number", number as usize)],
+    )
+}
+
+fn add_pending_pull_request_review_args(pull_request_id: &str) -> Vec<String> {
+    graphql_args(
+        ADD_PENDING_PULL_REQUEST_REVIEW_MUTATION,
+        &[("pullRequestId", pull_request_id)],
+        &[],
+    )
+}
+
+fn update_pending_review_comment_args(comment_node_id: &str, body: &str) -> Vec<String> {
+    graphql_args(
+        UPDATE_PULL_REQUEST_REVIEW_COMMENT_MUTATION,
+        &[("id", comment_node_id), ("body", body)],
+        &[],
+    )
+}
+
+fn delete_pull_request_review_comment_args(comment_node_id: &str) -> Vec<String> {
+    graphql_args(
+        DELETE_PULL_REQUEST_REVIEW_COMMENT_MUTATION,
+        &[("id", comment_node_id)],
+        &[],
+    )
+}
+
+fn update_pending_pull_request_review_args(review_node_id: &str, body: &str) -> Vec<String> {
+    graphql_args(
+        UPDATE_PULL_REQUEST_REVIEW_MUTATION,
+        &[("id", review_node_id), ("body", body)],
+        &[],
+    )
+}
+
+/// Returns the pull request node id and the viewer's pending review node id, if any.
+async fn fetch_pull_request_review_ids(
+    repository: &str,
+    number: u64,
+) -> Result<(String, Option<String>)> {
+    let (owner, name) = split_repository(repository)?;
+    let output = run_gh_json(&pull_request_review_ids_args(owner, name, number))
+        .await
+        .with_context(|| format!("failed to load review ids for {repository}#{number}"))?;
+    parse_pull_request_review_ids(&output, repository, number)
+}
+
+fn parse_pull_request_review_ids(
+    output: &str,
+    repository: &str,
+    number: u64,
+) -> Result<(String, Option<String>)> {
+    let raw = serde_json::from_str::<GraphQlDataRaw<PullRequestReviewIdsDataRaw>>(output)
+        .with_context(|| format!("failed to parse review ids for {repository}#{number}"))?;
+    let pull_request = raw
+        .data
+        .repository
+        .and_then(|repository| repository.pull_request)
+        .ok_or_else(|| anyhow!("pull request {repository}#{number} was not found"))?;
+    let pending_review_id = pull_request
+        .reviews
+        .and_then(|reviews| reviews.nodes)
+        .and_then(|nodes| nodes.into_iter().next())
+        .map(|node| node.id);
+    Ok((pull_request.id, pending_review_id))
+}
+
+/// Adds an inline comment to the viewer's pending review, starting one when none exists.
+pub async fn add_pending_pull_request_review_comment(
+    repository: &str,
+    number: u64,
+    target: PullRequestReviewCommentTarget<'_>,
+    body: &str,
+) -> Result<CommentPreview> {
+    let (pull_request_id, _) = fetch_pull_request_review_ids(repository, number).await?;
+    let args = add_pull_request_review_thread_args(&pull_request_id, target, body);
+    let output = run_gh_json(&args).await.with_context(|| {
+        format!("failed to add pending review comment for {repository}#{number}")
+    })?;
+    parse_added_pending_review_thread(&output, target)
+}
+
+fn parse_added_pending_review_thread(
+    output: &str,
+    target: PullRequestReviewCommentTarget<'_>,
+) -> Result<CommentPreview> {
+    let raw = serde_json::from_str::<GraphQlDataRaw<AddReviewThreadDataRaw>>(output)
+        .context("failed to parse added pending review thread")?;
+    // GitHub answers with a null thread, and no error, when the line is not in the diff.
+    let Some(mut thread) = raw
+        .data
+        .add_pull_request_review_thread
+        .and_then(|payload| payload.thread)
+    else {
+        bail!(
+            "GitHub could not place a comment on {}:{} {}",
+            target.path,
+            target.line,
+            target.side
+        );
+    };
+    let comment = std::mem::take(&mut thread.comments.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("GitHub returned a review thread without a comment"))?;
+    let state = ReviewThreadState {
+        thread_id: thread.id.clone(),
+        is_resolved: thread.is_resolved,
+        is_outdated: thread.is_outdated,
+        viewer_can_update: comment.viewer_can_update,
+        viewer_can_delete: comment.viewer_can_delete,
+    };
+    Ok(pending_review_comment_preview(&thread, state, comment))
+}
+
+/// Replies to a review thread inside the viewer's pending review. Without a review id GitHub
+/// posts the reply directly, so a pending review is started first when none exists.
+pub async fn add_pending_pull_request_review_reply(
+    repository: &str,
+    number: u64,
+    parent: &ReviewCommentPreview,
+    body: &str,
+) -> Result<CommentPreview> {
+    let Some(thread_id) = parent.thread_id.as_deref() else {
+        bail!("review thread id unavailable; refresh comments");
+    };
+    let (pull_request_id, pending_review_id) =
+        fetch_pull_request_review_ids(repository, number).await?;
+    let pending_review_id = match pending_review_id {
+        Some(id) => id,
+        None => {
+            let output = run_gh_json(&add_pending_pull_request_review_args(&pull_request_id))
+                .await
+                .with_context(|| {
+                    format!("failed to start a pending review for {repository}#{number}")
+                })?;
+            parse_added_pending_review_id(&output)?
+        }
+    };
+    let args = add_pull_request_review_thread_reply_args(&pending_review_id, thread_id, body);
+    let output = run_gh_json(&args)
+        .await
+        .with_context(|| format!("failed to add pending review reply for {repository}#{number}"))?;
+    parse_added_pending_review_reply(&output, parent)
+}
+
+fn parse_added_pending_review_id(output: &str) -> Result<String> {
+    serde_json::from_str::<GraphQlDataRaw<AddPendingReviewDataRaw>>(output)
+        .context("failed to parse started pending review")?
+        .data
+        .add_pull_request_review
+        .and_then(|payload| payload.pull_request_review)
+        .map(|review| review.id)
+        .ok_or_else(|| anyhow!("GitHub did not return the started pending review"))
+}
+
+fn parse_added_pending_review_reply(
+    output: &str,
+    parent: &ReviewCommentPreview,
+) -> Result<CommentPreview> {
+    let raw = serde_json::from_str::<GraphQlDataRaw<AddReviewThreadReplyDataRaw>>(output)
+        .context("failed to parse added pending review reply")?;
+    let comment = raw
+        .data
+        .add_pull_request_review_thread_reply
+        .and_then(|payload| payload.comment)
+        .ok_or_else(|| anyhow!("GitHub did not return the pending review reply"))?;
+    let thread = PullRequestReviewThreadRaw {
+        id: parent.thread_id.clone(),
+        is_resolved: parent.is_resolved,
+        is_outdated: parent.is_outdated,
+        path: Some(parent.path.clone()),
+        line: parent.line,
+        start_line: parent.start_line,
+        original_line: parent.original_line,
+        original_start_line: parent.original_start_line,
+        diff_side: parent.side.clone(),
+        start_diff_side: parent.start_side.clone(),
+        subject_type: None,
+        comments: PullRequestReviewThreadCommentConnectionRaw { nodes: None },
+    };
+    let state = ReviewThreadState {
+        thread_id: parent.thread_id.clone(),
+        is_resolved: parent.is_resolved,
+        is_outdated: parent.is_outdated,
+        viewer_can_update: comment.viewer_can_update,
+        viewer_can_delete: comment.viewer_can_delete,
+    };
+    Ok(pending_review_comment_preview(&thread, state, comment))
+}
+
+/// REST PATCH answers 404 for pending comments, so they are edited through GraphQL.
+pub async fn edit_pending_pull_request_review_comment(
+    comment_node_id: &str,
+    body: &str,
+) -> Result<()> {
+    run_gh_json(&update_pending_review_comment_args(comment_node_id, body))
+        .await
+        .with_context(|| format!("failed to edit pending review comment {comment_node_id}"))?;
+    Ok(())
+}
+
+pub async fn delete_pull_request_review_comment(comment_node_id: &str) -> Result<()> {
+    run_gh_json(&delete_pull_request_review_comment_args(comment_node_id))
+        .await
+        .with_context(|| format!("failed to delete review comment {comment_node_id}"))?;
+    Ok(())
+}
+
+/// GitHub rejects this while the pending review's summary is empty.
+pub async fn update_pending_pull_request_review(review_node_id: &str, body: &str) -> Result<()> {
+    run_gh_json(&update_pending_pull_request_review_args(
+        review_node_id,
+        body,
+    ))
+    .await
+    .with_context(|| format!("failed to update pending review {review_node_id}"))?;
     Ok(())
 }
 
@@ -4347,6 +4981,9 @@ fn pull_request_review_comment_preview(
             diff_hunk: comment.diff_hunk,
             is_resolved: thread_state.is_resolved,
             is_outdated: thread_state.is_outdated,
+            is_pending: false,
+            node_id: comment.node_id,
+            viewer_can_delete: thread_state.viewer_can_delete,
         }),
         commit_activity: None,
     }
@@ -4607,44 +5244,126 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-fn parse_pull_request_review_thread_states_page(
+fn parse_pull_request_review_threads_page(
     output: &str,
     repository: &str,
     number: u64,
-) -> Result<(HashMap<u64, ReviewThreadState>, bool, Option<String>)> {
+) -> Result<ReviewThreadsPage> {
     let raw = serde_json::from_str::<PullRequestReviewThreadsGraphQlRaw>(output)
         .with_context(|| format!("failed to parse review threads for {repository}#{number}"))?;
-    let threads = raw
+    let pull_request = raw
         .data
         .repository
         .and_then(|repository| repository.pull_request)
-        .ok_or_else(|| anyhow!("pull request {repository}#{number} was not found"))?
-        .review_threads;
+        .ok_or_else(|| anyhow!("pull request {repository}#{number} was not found"))?;
+    let pending_review = pull_request
+        .reviews
+        .and_then(|reviews| reviews.nodes)
+        .and_then(|nodes| nodes.into_iter().next())
+        .and_then(pending_review_from_raw);
+    let threads = pull_request.review_threads;
     let mut states = HashMap::new();
-    for thread in threads.nodes.unwrap_or_default() {
-        let state = ReviewThreadState {
-            thread_id: thread.id,
-            is_resolved: thread.is_resolved,
-            is_outdated: thread.is_outdated,
-            viewer_can_update: None,
-        };
-        for comment in thread.comments.nodes.unwrap_or_default() {
-            if let Some(id) = comment.database_id {
-                states.insert(
-                    id,
-                    state
-                        .clone()
-                        .with_viewer_can_update(comment.viewer_can_update),
-                );
+    let mut pending_comments = Vec::new();
+    for mut thread in threads.nodes.unwrap_or_default() {
+        let thread_comments = std::mem::take(&mut thread.comments.nodes).unwrap_or_default();
+        for comment in thread_comments {
+            let Some(id) = comment.database_id else {
+                continue;
+            };
+            let state = ReviewThreadState {
+                thread_id: thread.id.clone(),
+                is_resolved: thread.is_resolved,
+                is_outdated: thread.is_outdated,
+                viewer_can_update: comment.viewer_can_update,
+                viewer_can_delete: comment.viewer_can_delete,
+            };
+            states.insert(id, state.clone());
+            if is_pending_line_comment(&thread, &comment) {
+                pending_comments.push(pending_review_comment_preview(&thread, state, comment));
             }
         }
     }
 
-    Ok((
+    Ok(ReviewThreadsPage {
         states,
-        threads.page_info.has_next_page,
-        threads.page_info.end_cursor,
-    ))
+        pending_review,
+        pending_comments,
+        has_next_page: threads.page_info.has_next_page,
+        end_cursor: threads.page_info.end_cursor,
+    })
+}
+
+fn pending_review_from_raw(raw: PendingReviewRaw) -> Option<PendingReview> {
+    Some(PendingReview {
+        review_id: raw.database_id?,
+        node_id: raw.id,
+        body: raw.body.unwrap_or_default(),
+        comment_count: raw.comments.map_or(0, |comments| comments.total_count),
+    })
+}
+
+/// File-level threads report line 1 on the right side, which would pin them to a code line.
+fn is_pending_line_comment(
+    thread: &PullRequestReviewThreadRaw,
+    comment: &PullRequestReviewThreadCommentRaw,
+) -> bool {
+    comment
+        .state
+        .as_deref()
+        .is_some_and(|state| state.eq_ignore_ascii_case("PENDING"))
+        && !thread
+            .subject_type
+            .as_deref()
+            .is_some_and(|subject| subject.eq_ignore_ascii_case("FILE"))
+}
+
+fn pending_review_comment_preview(
+    thread: &PullRequestReviewThreadRaw,
+    state: ReviewThreadState,
+    comment: PullRequestReviewThreadCommentRaw,
+) -> CommentPreview {
+    // GitHub reports a single-line thread with startLine equal to line.
+    let start_line = thread
+        .start_line
+        .filter(|start| Some(*start) != thread.line);
+    let original_start_line = thread
+        .original_start_line
+        .filter(|start| Some(*start) != thread.original_line);
+    CommentPreview {
+        id: comment.database_id,
+        kind: CommentPreviewKind::Comment,
+        author: comment
+            .author
+            .map(|author| author.login)
+            .unwrap_or_else(|| "unknown".to_string()),
+        body: comment.body.unwrap_or_default(),
+        created_at: comment.created_at,
+        updated_at: comment.updated_at,
+        url: comment.url,
+        parent_id: comment.reply_to.and_then(|reply_to| reply_to.database_id),
+        is_mine: true,
+        viewer_can_update: state.viewer_can_update,
+        reactions: ReactionSummary::default(),
+        review: Some(ReviewCommentPreview {
+            commit_id: comment.commit.map(|commit| commit.oid),
+            original_commit_id: comment.original_commit.map(|commit| commit.oid),
+            thread_id: state.thread_id,
+            path: thread.path.clone().unwrap_or_else(|| "-".to_string()),
+            line: thread.line,
+            original_line: thread.original_line,
+            start_line,
+            original_start_line,
+            side: thread.diff_side.clone(),
+            start_side: start_line.and(thread.start_diff_side.clone()),
+            diff_hunk: comment.diff_hunk.filter(|hunk| !hunk.is_empty()),
+            is_resolved: state.is_resolved,
+            is_outdated: state.is_outdated,
+            is_pending: true,
+            node_id: comment.id,
+            viewer_can_delete: state.viewer_can_delete,
+        }),
+        commit_activity: None,
+    }
 }
 
 fn parse_issue_comment_permissions_page(
@@ -7683,6 +8402,7 @@ mod tests {
                     is_resolved: true,
                     is_outdated: false,
                     viewer_can_update: Some(true),
+                    viewer_can_delete: None,
                 },
             )]),
         )
@@ -7940,11 +8660,13 @@ mod tests {
         }
         "#;
 
-        let (states, has_next, cursor) =
-            parse_pull_request_review_thread_states_page(output, "owner/repo", 1).unwrap();
+        let page = parse_pull_request_review_threads_page(output, "owner/repo", 1).unwrap();
+        let states = page.states;
 
-        assert!(has_next);
-        assert_eq!(cursor.as_deref(), Some("cursor-2"));
+        assert!(page.has_next_page);
+        assert_eq!(page.end_cursor.as_deref(), Some("cursor-2"));
+        assert_eq!(page.pending_review, None);
+        assert!(page.pending_comments.is_empty());
         assert_eq!(
             states.get(&10),
             Some(&ReviewThreadState {
@@ -7952,6 +8674,7 @@ mod tests {
                 is_resolved: true,
                 is_outdated: false,
                 viewer_can_update: Some(true),
+                viewer_can_delete: None,
             })
         );
         assert_eq!(
@@ -7961,6 +8684,7 @@ mod tests {
                 is_resolved: false,
                 is_outdated: true,
                 viewer_can_update: None,
+                viewer_can_delete: None,
             })
         );
     }
