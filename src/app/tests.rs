@@ -235,8 +235,8 @@ fn diff_document_renders_lazygit_style_gutter() {
         "src/lib.rs",
         "https://github.com/rust-lang/rust/blob/HEAD/src/lib.rs#L1",
     );
-    assert_eq!(document.diff_line_at(removed_line), Some(0));
-    assert_eq!(document.diff_line_at(added_line), Some(1));
+    assert_eq!(document.diff_line_at(removed_line, 0), Some(0));
+    assert_eq!(document.diff_line_at(added_line, 0), Some(1));
 }
 
 #[test]
@@ -696,7 +696,8 @@ fn diff_mode_can_hide_inline_review_comment_bodies_but_keeps_markers() {
                 rendered
                     .iter()
                     .position(|line| line.contains("│ 💬 + new"))
-                    .expect("marker line")
+                    .expect("marker line"),
+                0,
             )
             .is_some(),
         "marker line should be discoverable for mouse clicks"
@@ -757,6 +758,7 @@ fn clicking_hidden_diff_inline_comment_marker_reveals_that_thread() {
                 .iter()
                 .position(|line| line.to_string().contains("│ 💬 + new"))
                 .expect("marker line"),
+            0,
         )
         .expect("marker indices")
         .to_vec();

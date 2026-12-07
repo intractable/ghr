@@ -4666,6 +4666,7 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         help_key_line("Enter or 4", "focus the file diff"),
         help_key_line("c", "add review comment on selected diff line"),
         help_key_line("i", "toggle inline review comments in diff"),
+        help_key_line("w", "toggle unified / side-by-side diff layout"),
         help_key_line("a", "add a normal PR comment"),
         help_key_line("s", "submit a PR review summary"),
         help_key_line("A", "approve via the PR review summary"),

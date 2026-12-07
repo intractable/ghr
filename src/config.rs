@@ -13,6 +13,7 @@ pub const DEFAULT_COMMAND_PALETTE_KEY: &str = ":";
 pub const DEFAULT_EDITOR_SUBMIT_KEY: &str = "Ctrl+O";
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_REPO_REMOTE: &str = "origin";
+pub const DEFAULT_DIFF_SIDE_BY_SIDE_MIN_WIDTH: u16 = 120;
 
 const DEFAULT_NEEDS_ATTENTION_QUERIES: [&str; 3] = [
     "is:open review-requested:@me archived:false sort:created-desc",
@@ -51,6 +52,32 @@ pub struct Defaults {
     pub notification_limit: usize,
     pub refetch_interval_seconds: u64,
     pub include_read_notifications: bool,
+    pub diff_layout: DiffLayout,
+    pub diff_side_by_side_min_width: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    SideBySide,
+}
+
+impl DiffLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unified => "unified",
+            Self::SideBySide => "side-by-side",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Unified => Self::SideBySide,
+            Self::SideBySide => Self::Unified,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -644,6 +671,8 @@ impl Default for Defaults {
             notification_limit: 50,
             refetch_interval_seconds: 120,
             include_read_notifications: true,
+            diff_layout: DiffLayout::Unified,
+            diff_side_by_side_min_width: DEFAULT_DIFF_SIDE_BY_SIDE_MIN_WIDTH,
         }
     }
 }
@@ -1245,6 +1274,48 @@ mod tests {
     fn theme_name_is_none_by_default() {
         let config = Config::default();
         assert_eq!(config.defaults.theme_name, None);
+    }
+
+    #[test]
+    fn diff_layout_defaults_to_unified() {
+        let config = Config::default();
+
+        assert_eq!(config.defaults.diff_layout, DiffLayout::Unified);
+        assert_eq!(config.defaults.diff_side_by_side_min_width, 120);
+
+        let encoded = toml::to_string_pretty(&config).expect("encode default config");
+        assert!(encoded.contains(r#"diff_layout = "unified""#));
+        assert!(encoded.contains("diff_side_by_side_min_width = 120"));
+    }
+
+    #[test]
+    fn parses_side_by_side_diff_layout() {
+        let config = toml::from_str::<Config>(
+            r#"
+            [defaults]
+            diff_layout = "side-by-side"
+            diff_side_by_side_min_width = 160
+            "#,
+        )
+        .expect("side-by-side diff layout should parse");
+
+        assert_eq!(config.defaults.diff_layout, DiffLayout::SideBySide);
+        assert_eq!(config.defaults.diff_side_by_side_min_width, 160);
+    }
+
+    #[test]
+    fn rejects_unknown_diff_layout() {
+        let error = toml::from_str::<Config>(
+            r#"
+            [defaults]
+            diff_layout = "split"
+            "#,
+        )
+        .expect_err("unknown diff layout should not be accepted")
+        .to_string();
+
+        assert!(error.contains("unknown variant"), "{error}");
+        assert!(error.contains("side-by-side"), "{error}");
     }
 
     #[test]

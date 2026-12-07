@@ -71,6 +71,11 @@ pub(super) fn info_lines(app: &AppState, config: &Config, paths: &Paths) -> Vec<
             "include_read_notifications: {}",
             config.defaults.include_read_notifications
         ),
+        format!(
+            "diff_layout: {}, side-by-side min width {}",
+            config.defaults.diff_layout.label(),
+            config.defaults.diff_side_by_side_min_width
+        ),
         String::new(),
         "runtime".to_string(),
         format!("view: {}", app.active_view),
