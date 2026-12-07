@@ -86,6 +86,15 @@ Install the latest release binary on Windows PowerShell:
 irm https://raw.githubusercontent.com/chenyukang/ghr/main/install.ps1 | iex
 ```
 
+With Nix flakes, run or install it from the repository:
+
+```bash
+nix run github:chenyukang/ghr
+nix profile install github:chenyukang/ghr
+```
+
+`nix develop` opens a shell with the Rust toolchain, `gh`, `git` and `jq` for working on ghr.
+
 Then set a token or authenticate GitHub CLI and run ghr:
 
 ```bash
