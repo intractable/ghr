@@ -196,8 +196,8 @@ impl AppState {
             || self.review_submit_running
     }
 
-    /// `None` means the user has not chosen yet. A pending review forces its own target because
-    /// GitHub rejects direct comments and replies while one exists.
+    /// `None` means the user has not chosen yet. While a pending review exists the target is pending,
+    /// since GitHub rejects direct comments and replies until it is submitted or discarded.
     pub(super) fn review_comment_target_for(&self, item_id: &str) -> Option<ReviewCommentTarget> {
         if self.pending_reviews.contains_key(item_id) {
             return Some(ReviewCommentTarget::Pending);
