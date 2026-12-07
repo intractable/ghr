@@ -504,6 +504,7 @@ pub(super) fn handle_key_in_area_mut(
             app.leave_diff();
             return false;
         }
+        KeyCode::Char('q') if app.q_quits_diff() => return true,
         KeyCode::Char('q') if app.details_mode == DetailsMode::Diff => {
             app.leave_diff();
             return false;
@@ -973,6 +974,10 @@ pub(super) fn trigger_refresh(
     store: &SnapshotStore,
     tx: &UnboundedSender<AppMsg>,
 ) {
+    if app.viewing_startup_pull_request() {
+        app.refresh_startup_pull_request_details();
+        return;
+    }
     if !app.refreshing {
         app.mark_current_details_stale_for_user_refresh();
         app.queue_full_refresh_after_view();

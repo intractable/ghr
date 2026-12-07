@@ -56,15 +56,15 @@ use crate::github::{
     fetch_repository_assignees, fetch_repository_labels, mark_all_notifications_read,
     mark_notification_thread_done, mark_notification_thread_read,
     mark_pull_request_ready_for_review, merge_pull_request, mute_notification_thread,
-    post_issue_comment, post_pull_request_review_comment, post_pull_request_review_reply,
-    refresh_dashboard, refresh_dashboard_with_progress, refresh_idle_search_sections,
-    refresh_notification_section_page, refresh_notification_sections, refresh_section_page,
-    remove_issue_label, remove_pull_request_reviewers, reopen_issue, reopen_pull_request,
-    request_pull_request_reviewers, rerun_failed_pull_request_checks, search_github_users,
-    search_global, set_pull_request_review_thread_resolved, submit_pending_pull_request_review,
-    submit_pull_request_review, subscribe_notification_thread, unsubscribe_notification_thread,
-    update_issue_assignees, update_item_subscription, update_pull_request_branch,
-    with_background_github_priority,
+    number_lookup_sections, post_issue_comment, post_pull_request_review_comment,
+    post_pull_request_review_reply, refresh_dashboard, refresh_dashboard_with_progress,
+    refresh_idle_search_sections, refresh_notification_section_page, refresh_notification_sections,
+    refresh_section_page, remove_issue_label, remove_pull_request_reviewers, reopen_issue,
+    reopen_pull_request, request_pull_request_reviewers, rerun_failed_pull_request_checks,
+    search_github_users, search_global, set_pull_request_review_thread_resolved,
+    submit_pending_pull_request_review, submit_pull_request_review, subscribe_notification_thread,
+    unsubscribe_notification_thread, update_issue_assignees, update_item_subscription,
+    update_pull_request_branch, with_background_github_priority,
 };
 #[cfg(test)]
 use crate::model::PullRequestCommitActivityPreview;
@@ -1779,6 +1779,7 @@ struct AppState {
     help_dialog: bool,
     help_dialog_scroll: u16,
     diff_return_state: Option<DiffReturnState>,
+    startup_pull_request: Option<StartupPullRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1881,6 +1882,34 @@ struct DiffReturnState {
     focus: FocusTarget,
     details_scroll: u16,
     selected_comment_index: usize,
+}
+
+/// The pull request a session was started on, with the dashboard position loaded from UI state.
+/// The position is saved back unchanged, so a pull request session leaves the dashboard as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StartupPullRequest {
+    item_id: String,
+    active_view: String,
+    focus: FocusTarget,
+    details_mode: DetailsMode,
+    details_scroll: u16,
+    selected_comment_index: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum StartupView {
+    #[default]
+    Diff,
+    Conversation,
+}
+
+#[derive(Debug, Clone)]
+pub enum StartupTarget {
+    Dashboard,
+    PullRequest {
+        item: Box<WorkItem>,
+        view: StartupView,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1999,9 +2028,11 @@ pub async fn run(
     paths: Paths,
     store: SnapshotStore,
     current_repo_remote_prompt: Option<CurrentRepoRemotePrompt>,
+    startup: StartupTarget,
 ) -> Result<()> {
     let cached = store.load_all()?;
-    let show_startup_dialog = should_show_startup_dialog(&cached);
+    let show_startup_dialog =
+        matches!(startup, StartupTarget::Dashboard) && should_show_startup_dialog(&cached);
     let sections = merge_cached_sections(configured_sections(&config), cached);
     let repo_candidate_cache = store.load_repo_candidate_cache()?;
     let editor_drafts = store.load_editor_drafts()?;
@@ -2031,6 +2062,9 @@ pub async fn run(
     app.load_editor_drafts(editor_drafts);
     app.command_palette_key = normalized_command_palette_key(&config.defaults.command_palette_key);
     app.editor_submit_key = normalized_editor_submit_key(&config.defaults.editor_submit_key);
+    if let StartupTarget::PullRequest { item, view } = startup {
+        app.open_startup_pull_request(*item, view, &config);
+    }
     let startup_setup_dialog = startup_setup_dialog();
     if let Some(dialog) = startup_setup_dialog {
         app.show_setup_dialog(dialog);
@@ -2042,7 +2076,10 @@ pub async fn run(
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    if startup_setup_dialog.is_none() && app.current_repo_remote_dialog.is_none() {
+    if startup_setup_dialog.is_none()
+        && app.current_repo_remote_dialog.is_none()
+        && app.startup_pull_request.is_none()
+    {
         start_refresh(
             config.clone(),
             store.clone(),
@@ -3330,6 +3367,7 @@ impl AppState {
             help_dialog: false,
             help_dialog_scroll: 0,
             diff_return_state: None,
+            startup_pull_request: None,
         };
         state.clamp_positions();
         if view_supports_snapshot(&state.active_view)
@@ -3491,20 +3529,37 @@ impl AppState {
                 global_search_by_repo.remove(&key);
             }
         }
+        let (active_view, focus, details_mode, details_scroll, selected_comment_index) =
+            match &self.startup_pull_request {
+                Some(startup) => (
+                    startup.active_view.clone(),
+                    startup.focus,
+                    startup.details_mode,
+                    startup.details_scroll,
+                    startup.selected_comment_index,
+                ),
+                None => (
+                    self.active_view.clone(),
+                    self.focus,
+                    self.details_mode,
+                    self.details_scroll,
+                    self.selected_comment_index,
+                ),
+            };
 
         UiState {
             list_width_percent: self.list_width_percent,
-            active_view: self.active_view.clone(),
+            active_view,
             section_index: self.section_index.clone(),
             selected_index: self.selected_index.clone(),
             view_snapshots: view_snapshots
                 .iter()
                 .map(|(view, snapshot)| (view.clone(), snapshot.to_saved()))
                 .collect(),
-            focus: self.focus.as_state_str().to_string(),
-            details_mode: self.details_mode.as_state_str().to_string(),
-            details_scroll: self.details_scroll,
-            selected_comment_index: self.selected_comment_index,
+            focus: focus.as_state_str().to_string(),
+            details_mode: details_mode.as_state_str().to_string(),
+            details_scroll,
+            selected_comment_index,
             expanded_comments: sorted_strings(&self.expanded_comments),
             details_scroll_by_item: conversation_details_state
                 .iter()
@@ -3727,6 +3782,7 @@ impl AppState {
 
     fn should_start_idle_sweep(&self, config: &Config) -> bool {
         !self.refreshing
+            && !self.viewing_startup_pull_request()
             && !self.idle_sweep_refreshing
             && !self.inbox_idle_refreshing
             && self.setup_dialog.is_none()
@@ -3739,6 +3795,7 @@ impl AppState {
 
     fn should_start_inbox_idle_refresh(&self) -> bool {
         !self.refreshing
+            && !self.viewing_startup_pull_request()
             && !self.idle_sweep_refreshing
             && !self.inbox_idle_refreshing
             && self.setup_dialog.is_none()
@@ -8133,6 +8190,59 @@ impl AppState {
             revealed.extend(comment_indices.iter().copied());
             self.status = "diff comment thread shown".to_string();
         }
+    }
+
+    /// Shows `item` as the only global-search result, the same view a number lookup produces,
+    /// and opens it in `view` with Details focused.
+    fn open_startup_pull_request(&mut self, item: WorkItem, view: StartupView, config: &Config) {
+        let Some(number) = item.number else {
+            return;
+        };
+        let startup = StartupPullRequest {
+            item_id: item.id.clone(),
+            active_view: self.active_view.clone(),
+            focus: self.focus,
+            details_mode: self.details_mode,
+            details_scroll: self.details_scroll,
+            selected_comment_index: self.selected_comment_index,
+        };
+        let query = format!("#{number}");
+        let repo = item.repo.clone();
+        let sections = number_lookup_sections(
+            &query,
+            &repo,
+            number,
+            Some((SectionKind::PullRequests, item)),
+            config,
+        );
+        self.details_mode = DetailsMode::Conversation;
+        self.diff_return_state = None;
+        self.handle_msg(AppMsg::GlobalSearchFinished { query, sections });
+        self.focus_details();
+        if view == StartupView::Diff {
+            self.show_diff();
+            self.focus = FocusTarget::Details;
+        }
+        self.startup_pull_request = Some(startup);
+    }
+
+    fn viewing_startup_pull_request(&self) -> bool {
+        self.startup_pull_request.as_ref().is_some_and(|startup| {
+            self.is_global_search_results_view()
+                && self
+                    .current_item()
+                    .is_some_and(|item| item.id == startup.item_id)
+        })
+    }
+
+    /// In a session started on a pull request, its diff is the view ghr opened, so `q` there quits.
+    fn q_quits_diff(&self) -> bool {
+        self.details_mode == DetailsMode::Diff && self.viewing_startup_pull_request()
+    }
+
+    fn refresh_startup_pull_request_details(&mut self) {
+        self.mark_current_details_stale_for_user_refresh();
+        self.status = "refreshing pull request".to_string();
     }
 
     fn show_diff(&mut self) {
