@@ -129,9 +129,9 @@ use keymap::{
     normalized_editor_submit_key,
 };
 use layout::{
-    block_inner, body_areas_with_ratio, centered_rect, centered_rect_width,
-    centered_rect_with_size, details_area_for, details_content_area, page_areas, rect_contains,
-    split_percent_from_column, splitter_contains,
+    block_inner, body_areas_with_ratio, body_panes, centered_rect, centered_rect_width,
+    centered_rect_with_size, details_area_for, details_content_area, details_wide, page_areas,
+    rect_contains, split_percent_from_column, splitter_contains,
 };
 use participants::*;
 #[cfg(test)]
@@ -1771,6 +1771,8 @@ struct AppState {
     startup_dialog: Option<StartupDialog>,
     message_dialog: Option<MessageDialog>,
     mouse_capture_enabled: bool,
+    /// `W` widens Details over the list while Details has focus.
+    details_wide: bool,
     editor_submit_key: String,
     details_text_drag: Option<DetailsTextDrag>,
     details_text_selection: Option<DetailsTextSelection>,
@@ -3322,6 +3324,7 @@ impl AppState {
             startup_dialog: None,
             message_dialog: None,
             mouse_capture_enabled: true,
+            details_wide: false,
             editor_submit_key: DEFAULT_EDITOR_SUBMIT_KEY.to_string(),
             details_text_drag: None,
             details_text_selection: None,
@@ -5422,6 +5425,30 @@ impl AppState {
         if let Some(pending) = self.pending_pr_create.take() {
             self.pr_create_dialog = Some(pending.dialog);
         }
+    }
+
+    /// Widens Details over the list, or restores the split. The width follows focus: moving to
+    /// the list shows the split, and returning to Details widens it again until `W` turns it off.
+    fn toggle_details_wide(&mut self, area: Option<Rect>) {
+        if details_wide(self) {
+            self.details_wide = false;
+            self.status = "details: split".to_string();
+        } else {
+            if self.focus != FocusTarget::Details {
+                self.focus_details();
+            }
+            if self.focus != FocusTarget::Details {
+                self.status = "nothing selected".to_string();
+                return;
+            }
+            self.details_wide = true;
+            self.status = "details: full width; Tab shows the list".to_string();
+        }
+        if let Some(area) = area {
+            let details_area = details_area_for(self, area);
+            self.clamp_details_scroll(max_details_scroll(self, details_area));
+        }
+        self.ensure_selected_diff_line_visible(area);
     }
 
     fn toggle_mouse_capture(&mut self) {

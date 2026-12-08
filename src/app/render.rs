@@ -10,7 +10,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut AppState, paths: &Paths) {
     draw_top_status(frame, app, area);
     draw_section_tabs(frame, app, chunks[1]);
 
-    if app.mouse_capture_enabled {
+    if details_wide(app) {
+        draw_details(frame, app, chunks[2]);
+    } else if app.mouse_capture_enabled {
         let body = body_areas_with_ratio(chunks[2], app.list_width_percent);
         if app.details_mode == DetailsMode::Diff {
             draw_diff_files(frame, app, body[0]);
@@ -865,6 +867,9 @@ fn draw_details(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {
         && let Some(item) = app.current_item()
     {
         raw_title = format!("{raw_title} | {}", app.commit_diff_label(&item.id));
+    }
+    if details_wide(app) {
+        raw_title = format!("[Wide] {raw_title}");
     }
     let prompt_color = details_prompt.as_ref().map(|(_, color)| *color);
     let title = focus_panel_title("Details", &raw_title, details_focused);

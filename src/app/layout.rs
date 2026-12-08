@@ -2,7 +2,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 use crate::state::{DEFAULT_LIST_WIDTH_PERCENT, clamp_list_width_percent};
 
-use super::AppState;
+use super::{AppState, FocusTarget};
 
 const CENTERED_RECT_MIN_WIDTH: u16 = 48;
 const CENTERED_RECT_MAX_WIDTH: u16 = 112;
@@ -15,7 +15,7 @@ pub(super) fn body_area(area: Rect) -> Rect {
 pub(super) fn details_area_for(app: &AppState, area: Rect) -> Rect {
     let chunks = page_areas(area);
     if app.mouse_capture_enabled {
-        body_areas_with_ratio(chunks[2], app.list_width_percent)[1]
+        body_panes(app, chunks[2])[1]
     } else {
         chunks[2]
     }
@@ -39,6 +39,21 @@ pub(super) fn page_areas(area: Rect) -> std::rc::Rc<[Rect]> {
             Constraint::Length(2),
         ])
         .split(area)
+}
+
+/// Whether Details takes the whole body: `W` is on and Details has focus.
+pub(super) fn details_wide(app: &AppState) -> bool {
+    app.details_wide && app.mouse_capture_enabled && app.focus == FocusTarget::Details
+}
+
+/// The list and Details areas of the body. While Details is wide the list has no width, so it
+/// draws nothing and receives no clicks.
+pub(super) fn body_panes(app: &AppState, body: Rect) -> [Rect; 2] {
+    if details_wide(app) {
+        return [Rect { width: 0, ..body }, body];
+    }
+    let areas = body_areas_with_ratio(body, app.list_width_percent);
+    [areas[0], areas[1]]
 }
 
 #[cfg(test)]
