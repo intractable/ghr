@@ -441,7 +441,7 @@ impl DetailsMode {
 
 /// Where Details was scrolled at its last render, so that a change of width alone (`W`, focus
 /// moving with `W` on, the splitter, a terminal resize) brings the same content back to the top
-/// instead of keeping a row number that now points at other text.
+/// instead of keeping a row number that points at other text once lines rewrap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DetailsView {
     item_id: Option<String>,

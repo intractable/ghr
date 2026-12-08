@@ -23341,8 +23341,7 @@ fn inline_comment_on(author: &str, body: &str, line: u64) -> CommentPreview {
     preview
 }
 
-/// A diff of 80 added lines with long inline comments on lines 30 and 60, in diff mode with
-/// Details focused.
+/// A long diff with two long inline comments, in diff mode with Details focused.
 fn app_with_long_commented_diff() -> AppState {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
     let body = "This comment is long enough to wrap onto several more rows in the split \
@@ -23469,7 +23468,7 @@ fn capital_w_keeps_a_visible_diff_cursor_on_screen() {
         cursor - scroll
     };
 
-    // Widen first, then move the cursor 40 lines down, past the first comment.
+    // Widen first, then move the cursor down past the first comment.
     assert!(!handle_key(
         &mut app,
         key(KeyCode::Char('W')),
