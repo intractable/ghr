@@ -14549,6 +14549,155 @@ fn e_key_edits_selected_issue_comment_from_details() {
     assert_eq!(app.status, "editing comment");
 }
 
+fn type_keys(editor: &mut EditorText, keys: &[KeyEvent]) {
+    for key in keys {
+        editor.input_key(*key, true);
+    }
+}
+
+#[test]
+fn editor_from_draft_undoes_to_the_original_and_redoes_the_draft() {
+    let mut editor = EditorText::from_draft("original text", "draft text");
+    assert_eq!(editor.text(), "draft text");
+
+    type_keys(&mut editor, &[key(KeyCode::Char('!'))]);
+    assert_eq!(editor.text(), "draft text!");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(
+        editor.text(),
+        "draft text",
+        "undo first walks back this session's edits"
+    );
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(editor.text(), "original text");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(
+        editor.text(),
+        "original text",
+        "the original is the oldest state"
+    );
+
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('r'))]);
+    assert_eq!(editor.text(), "draft text");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(editor.text(), "original text");
+    type_keys(
+        &mut editor,
+        &[KeyEvent::new(
+            KeyCode::Char('Z'),
+            crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::SHIFT,
+        )],
+    );
+    assert_eq!(editor.text(), "draft text", "Ctrl+Shift+Z redoes too");
+}
+
+#[test]
+fn editor_redo_keeps_edits_made_after_restoring_the_original() {
+    let mut editor = EditorText::from_draft("original", "draft");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(editor.text(), "original");
+
+    type_keys(&mut editor, &[key(KeyCode::Char('?'))]);
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('r'))]);
+    assert_eq!(editor.text(), "original?");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(editor.text(), "original");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('r'))]);
+    assert_eq!(
+        editor.text(),
+        "original?",
+        "redo replays the typing, not the draft"
+    );
+}
+
+#[test]
+fn editor_restores_the_original_after_a_line_delete() {
+    let mut editor = EditorText::from_draft("original", "first\nsecond");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('x'))]);
+    assert_eq!(editor.text(), "first");
+
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(editor.text(), "original");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('r'))]);
+    assert_eq!(
+        editor.text(),
+        "first",
+        "redo brings back the text undo replaced"
+    );
+}
+
+#[test]
+fn editor_without_a_draft_has_nothing_to_restore() {
+    let mut editor = EditorText::from_text("text");
+    type_keys(&mut editor, &[ctrl_key(KeyCode::Char('z'))]);
+    assert_eq!(editor.text(), "text");
+}
+
+#[test]
+fn comment_edit_draft_undoes_to_the_comment_and_then_clears_the_draft() {
+    let paths = unique_test_paths("edit-draft-undo");
+    let store = SnapshotStore::new(paths.db_path.clone());
+    store.init().expect("init store");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.focus_details();
+    let mut comment = comment("alice", "posted text", None);
+    comment.id = Some(42);
+    comment.viewer_can_update = Some(true);
+    app.details
+        .insert("1".to_string(), DetailState::Loaded(vec![comment]));
+    let item = app.current_item().expect("current item").clone();
+    let key_name = edit_comment_draft_key(&item, 42, false);
+    let draft = store
+        .save_editor_draft(&key_name, "edited text")
+        .expect("save draft");
+    app.load_editor_drafts(HashMap::from([(key_name.clone(), draft)]));
+
+    app.start_edit_selected_comment_dialog();
+    assert_eq!(
+        app.status,
+        "loaded comment edit draft; Ctrl+Z restores the original"
+    );
+    assert_eq!(app.comment_dialog.as_ref().unwrap().body, "edited text");
+
+    app.handle_comment_dialog_key(ctrl_key(KeyCode::Char('z')), &tx, None);
+    assert_eq!(app.comment_dialog.as_ref().unwrap().body, "posted text");
+    app.save_active_comment_draft(&store, DraftSaveTrigger::Manual, Instant::now());
+    assert_eq!(app.status, "draft cleared");
+    assert!(
+        !store
+            .load_editor_drafts()
+            .expect("load drafts")
+            .contains_key(&key_name)
+    );
+
+    app.handle_comment_dialog_key(ctrl_key(KeyCode::Char('r')), &tx, None);
+    assert_eq!(app.comment_dialog.as_ref().unwrap().body, "edited text");
+    app.save_active_comment_draft(&store, DraftSaveTrigger::Manual, Instant::now());
+    assert_eq!(app.status, "draft saved");
+}
+
+#[test]
+fn new_comment_draft_has_no_original_to_undo_to() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.focus_details();
+    let item = app.current_item().expect("current item").clone();
+    let key_name = new_comment_draft_key(&item);
+    app.load_editor_drafts(HashMap::from([(
+        key_name.clone(),
+        EditorDraft {
+            key: key_name,
+            body: "unsent comment".to_string(),
+            updated_at: Utc::now(),
+        },
+    )]));
+
+    app.start_new_comment_dialog();
+    app.handle_comment_dialog_key(ctrl_key(KeyCode::Char('z')), &tx, None);
+    assert_eq!(app.comment_dialog.as_ref().unwrap().body, "unsent comment");
+}
+
 #[test]
 fn start_edit_selected_comment_dialog_uses_github_update_permission() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);

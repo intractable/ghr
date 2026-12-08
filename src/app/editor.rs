@@ -5,6 +5,16 @@ use tui_textarea::{CursorMove, TextArea, WrapMode};
 pub(super) struct EditorText {
     textarea: TextArea<'static>,
     text: String,
+    restore_point: Option<RestorePoint>,
+}
+
+/// The text a saved draft replaced. Undo past the start of the history restores `original`, and
+/// redo from there brings back the text that undo replaced. The textarea records no single edit
+/// that turns one text into the other, so each direction is one step here.
+#[derive(Debug, Clone)]
+struct RestorePoint {
+    original: String,
+    replaced: Option<String>,
 }
 
 impl PartialEq for EditorText {
@@ -44,7 +54,69 @@ impl EditorText {
         textarea.set_cursor_line_style(active_theme().panel());
         textarea.set_cursor_style(active_theme().active());
         let text = textarea.lines().join("\n");
-        Self { textarea, text }
+        Self {
+            textarea,
+            text,
+            restore_point: None,
+        }
+    }
+
+    /// Opens `draft` for editing, with undo able to go back to `original`.
+    pub(super) fn from_draft(original: impl Into<String>, draft: impl AsRef<str>) -> Self {
+        let mut editor = Self::from_text(draft);
+        editor.restore_point = Some(RestorePoint {
+            original: original.into(),
+            replaced: None,
+        });
+        editor
+    }
+
+    /// Rebuilds the textarea from `lines`, which clears its undo history but keeps the restore
+    /// point.
+    fn reset_lines(&mut self, lines: Vec<String>) {
+        let restore_point = self.restore_point.take();
+        *self = Self::from_lines(lines);
+        self.restore_point = restore_point;
+    }
+
+    fn reset_text(&mut self, text: &str) {
+        self.reset_lines(text.split('\n').map(str::to_string).collect());
+        self.move_to_end();
+    }
+
+    fn undo(&mut self) {
+        if self.textarea.undo() {
+            self.sync_text();
+            return;
+        }
+        let Some(point) = &mut self.restore_point else {
+            return;
+        };
+        if point.replaced.is_some() || self.text == point.original {
+            return;
+        }
+        point.replaced = Some(self.text.clone());
+        let original = point.original.clone();
+        self.reset_text(&original);
+    }
+
+    /// Brings back the text that undo replaced with the original, unless the original has been
+    /// edited since.
+    fn redo(&mut self) {
+        if self.textarea.redo() {
+            self.sync_text();
+            return;
+        }
+        let Some(point) = &mut self.restore_point else {
+            return;
+        };
+        if self.text != point.original {
+            return;
+        }
+        let Some(replaced) = point.replaced.take() else {
+            return;
+        };
+        self.reset_text(&replaced);
     }
 
     pub(super) fn text(&self) -> &str {
@@ -82,7 +154,7 @@ impl EditorText {
         next.push_str(&self.text[..start]);
         next.push_str(replacement);
         next.push_str(&self.text[end..]);
-        *self = Self::from_text(next);
+        self.reset_text(&next);
         self.set_cursor_byte(start.saturating_add(replacement.len()));
     }
 
@@ -140,8 +212,7 @@ impl EditorText {
                 false
             }
             KeyCode::Char('z' | 'Z') if editor_redo_key(key) => {
-                self.textarea.redo();
-                self.sync_text();
+                self.redo();
                 true
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -154,13 +225,11 @@ impl EditorText {
                 true
             }
             KeyCode::Char('z' | 'Z') if editor_undo_key(key) => {
-                self.textarea.undo();
-                self.sync_text();
+                self.undo();
                 true
             }
             KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.textarea.redo();
-                self.sync_text();
+                self.redo();
                 true
             }
             KeyCode::PageDown | KeyCode::PageUp => false,
@@ -189,7 +258,7 @@ impl EditorText {
             if old_lines.first().is_none_or(String::is_empty) {
                 return false;
             }
-            *self = Self::from_lines(vec![String::new()]);
+            self.reset_lines(vec![String::new()]);
             return true;
         }
 
@@ -198,7 +267,7 @@ impl EditorText {
             lines.remove(row);
         }
         let next_row = row.min(lines.len().saturating_sub(1));
-        *self = Self::from_lines(lines);
+        self.reset_lines(lines);
         self.move_to(next_row, 0);
         true
     }
