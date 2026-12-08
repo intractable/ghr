@@ -25636,16 +25636,18 @@ fn ctrl_d_confirms_before_discarding_pending_review() {
     assert!(!app.review_submit_running);
     assert_eq!(app.status, "confirm discard pending review");
 
-    for cancel in [KeyCode::Esc, KeyCode::Char('n')] {
-        app.start_pending_review_discard_dialog();
-        app.handle_pending_review_discard_key_with_submit(key(cancel), |_, _| {
-            panic!("cancel should not discard")
-        });
-        assert!(app.pending_review_discard_dialog.is_none());
-        assert!(!app.review_submit_running);
-        assert_eq!(app.status, "discard cancelled");
-        assert!(app.pending_reviews.contains_key("1"));
-    }
+    app.handle_pending_review_discard_key_with_submit(key(KeyCode::Char('n')), |_, _| {
+        panic!("only Esc cancels; other keys leave the dialog open")
+    });
+    assert!(app.pending_review_discard_dialog.is_some());
+
+    app.handle_pending_review_discard_key_with_submit(key(KeyCode::Esc), |_, _| {
+        panic!("Esc should not discard")
+    });
+    assert!(app.pending_review_discard_dialog.is_none());
+    assert!(!app.review_submit_running);
+    assert_eq!(app.status, "discard cancelled");
+    assert!(app.pending_reviews.contains_key("1"));
 
     app.start_pending_review_discard_dialog();
     let mut discarded = None;

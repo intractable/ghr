@@ -338,7 +338,7 @@ impl AppState {
         F: FnMut(ReviewCommentDeleteDialog),
     {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+            KeyCode::Esc => {
                 self.review_comment_delete_dialog = None;
                 self.status = "delete cancelled".to_string();
             }
@@ -401,7 +401,7 @@ impl AppState {
         F: FnMut(WorkItem, u64),
     {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+            KeyCode::Esc => {
                 self.pending_review_discard_dialog = None;
                 self.status = "discard cancelled".to_string();
             }
