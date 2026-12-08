@@ -24749,12 +24749,27 @@ fn press_in_diff_area(app: &mut AppState, code: KeyCode) {
 }
 
 #[test]
+fn diff_footer_offers_x_only_for_a_comment_the_viewer_can_delete() {
+    let mut app = long_pending_review_diff_app();
+    let footer = footer_line(&app, &test_paths()).to_string();
+    assert!(footer.contains("x delete"), "{footer}");
+
+    let Some(DetailState::Loaded(comments)) = app.details.get_mut("1") else {
+        panic!("loaded comments");
+    };
+    comments[0].review.as_mut().unwrap().viewer_can_delete = Some(false);
+    let footer = footer_line(&app, &test_paths()).to_string();
+    assert!(!footer.contains("x delete"), "{footer}");
+}
+
+#[test]
 fn e_in_diff_edits_visible_selected_pending_comment() {
     let mut app = long_pending_review_diff_app();
     app.details_scroll = selected_diff_comment_scrolls(&app).0;
     let footer = footer_line(&app, &test_paths()).to_string();
     assert!(footer.contains("R reply"));
     assert!(footer.contains("e edit"));
+    assert!(footer.contains("x delete"));
 
     press_in_diff_area(&mut app, KeyCode::Char('e'));
 
