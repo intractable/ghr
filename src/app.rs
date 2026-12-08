@@ -9111,6 +9111,67 @@ impl AppState {
         }
     }
 
+    /// Diff documents register a region only for the inline comments they render. Any row of the
+    /// box counts, so a long comment scrolled past its header still qualifies.
+    fn selected_diff_comment_on_screen(&self, area: Option<Rect>) -> bool {
+        if self.details_mode != DetailsMode::Diff || self.current_selected_comment().is_none() {
+            return false;
+        }
+        let Some(area) = area else {
+            return true;
+        };
+        let inner = details_content_area(self, details_area_for(self, area));
+        let document = build_details_document(self, inner.width);
+        let Some(region) = document.comment_region(self.selected_comment_index) else {
+            return false;
+        };
+        let top = usize::from(self.details_scroll);
+        region.start_line < top + usize::from(inner.height) && region.end_line > top
+    }
+
+    /// Collapsing a comment whose header is above the view would leave it out of sight, so the
+    /// view follows the header.
+    fn toggle_selected_comment_expanded_in_view(&mut self, area: Option<Rect>) {
+        let expanded = self.expanded_comments.len();
+        self.toggle_selected_comment_expanded();
+        if self.expanded_comments.len() < expanded {
+            self.scroll_selected_comment_into_view(area);
+        }
+    }
+
+    /// Collapses every expanded comment except the selected one, so a comment expanded for reading
+    /// folds back once the selection moves on. A folding comment can sit above the selected one,
+    /// so the selected comment keeps its row on screen.
+    fn collapse_comments_left_behind(&mut self, inner: Rect) {
+        let selected_key = self
+            .current_item()
+            .zip(self.current_selected_comment())
+            .map(|(item, comment)| {
+                comment_expand_key(&item.id, self.selected_comment_index, comment)
+            });
+        let keep = |key: &String| selected_key.as_ref() == Some(key);
+        if self.expanded_comments.iter().all(keep) {
+            return;
+        }
+        let before = build_details_document(self, inner.width)
+            .comment_region(self.selected_comment_index)
+            .map(|region| region.start_line);
+        self.expanded_comments.retain(keep);
+        let after = build_details_document(self, inner.width);
+        let Some((before, now)) = before.zip(
+            after
+                .comment_region(self.selected_comment_index)
+                .map(|region| region.start_line),
+        ) else {
+            return;
+        };
+        let scroll = (usize::from(self.details_scroll) + now)
+            .saturating_sub(before)
+            .min(usize::from(after.max_scroll(inner.height)));
+        self.details_scroll = scroll.min(usize::from(u16::MAX)) as u16;
+        self.remember_current_conversation_details_position();
+    }
+
     fn start_close_or_reopen_dialog(&mut self) {
         let Some(item) = self.current_item().cloned() else {
             self.status = "nothing selected".to_string();
