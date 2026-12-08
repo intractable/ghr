@@ -9313,6 +9313,15 @@ impl AppState {
             let next_scroll = focus_line.saturating_sub(viewport_height / 3);
             self.details_scroll = next_scroll.min(usize::from(u16::MAX)) as u16;
         }
+        // Show the whole comment box when it fits; a taller one keeps its header at the top.
+        let viewport_start = usize::from(self.details_scroll);
+        if region.end_line > viewport_start.saturating_add(viewport_height) {
+            let next_scroll = region
+                .end_line
+                .saturating_sub(viewport_height)
+                .min(focus_line.saturating_sub(1));
+            self.details_scroll = next_scroll.min(usize::from(u16::MAX)) as u16;
+        }
         self.details_scroll = self
             .details_scroll
             .min(max_details_scroll(self, details_area));

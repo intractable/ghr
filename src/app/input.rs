@@ -790,7 +790,11 @@ pub(super) fn handle_key_in_area_mut(
                 app.open_selected()
             }
             KeyCode::Enter if app.details_mode == DetailsMode::Conversation => {
-                app.toggle_selected_comment_expanded()
+                let expanded = app.expanded_comments.len();
+                app.toggle_selected_comment_expanded();
+                if app.expanded_comments.len() != expanded {
+                    app.scroll_selected_comment_into_view(area);
+                }
             }
             KeyCode::Enter
                 if app.details_mode == DetailsMode::Diff
