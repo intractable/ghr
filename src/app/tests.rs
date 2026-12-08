@@ -22441,6 +22441,189 @@ fn capital_w_from_the_list_widens_when_the_split_is_showing() {
     assert!(details_wide(&app));
 }
 
+fn inline_comment_on(author: &str, body: &str, line: u64) -> CommentPreview {
+    let mut preview = comment(author, body, None);
+    preview.review = Some(crate::model::ReviewCommentPreview {
+        commit_id: None,
+        original_commit_id: None,
+        thread_id: None,
+        path: "src/lib.rs".to_string(),
+        line: Some(line),
+        original_line: None,
+        start_line: None,
+        original_start_line: None,
+        side: Some("RIGHT".to_string()),
+        start_side: None,
+        diff_hunk: None,
+        is_resolved: false,
+        is_outdated: false,
+    });
+    preview
+}
+
+/// A diff of 80 added lines with long inline comments on lines 30 and 60, in diff mode with
+/// Details focused.
+fn app_with_long_commented_diff() -> AppState {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let body = "This comment is long enough to wrap onto several more rows in the split \
+                layout than at full width. "
+        .repeat(6);
+    let added = (1..=80).map(|n| format!("+line {n}\n")).collect::<String>();
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1,80 @@\n{added}"
+    );
+    app.show_diff();
+    app.focus_details();
+    app.diffs.insert(
+        "1".to_string(),
+        DiffState::Loaded(parse_pull_request_diff(&diff).expect("parse diff")),
+    );
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            inline_comment_on("alice", &body, 30),
+            inline_comment_on("bob", &body, 60),
+        ]),
+    );
+    app
+}
+
+fn details_top(app: &AppState, area: Rect) -> DetailsViewTop {
+    let inner = details_content_area(app, details_area_for(app, area));
+    let document = build_details_document(app, inner.width);
+    details_view_top(&document, usize::from(app.details_scroll))
+}
+
+#[test]
+fn capital_w_keeps_the_content_at_the_top_of_details() {
+    let mut app = app_with_long_commented_diff();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 120, 30);
+    let mut terminal =
+        Terminal::new(ratatui::backend::TestBackend::new(120, 30)).expect("test terminal");
+    let paths = test_paths();
+    let mut render = |app: &mut AppState| {
+        terminal
+            .draw(|frame| draw(frame, app, &paths))
+            .expect("draw");
+    };
+
+    // Scroll a third of the way into the second comment, leaving the diff cursor on line 1.
+    render(&mut app);
+    let inner = details_content_area(&app, details_area_for(&app, area));
+    let document = build_details_document(&app, inner.width);
+    let second = document
+        .comments
+        .iter()
+        .find(|comment| comment.index == 1)
+        .expect("second comment");
+    let rows = second.end_line - second.start_line;
+    app.details_scroll = (second.start_line + rows / 3) as u16;
+    render(&mut app);
+    let DetailsViewTop::Comment {
+        index: 1, offset, ..
+    } = details_top(&app, area)
+    else {
+        panic!("expected the second comment at the top");
+    };
+    assert!(offset > 0);
+
+    for _ in 0..2 {
+        let before = details_top(&app, area);
+        assert!(!handle_key(
+            &mut app,
+            key(KeyCode::Char('W')),
+            &config,
+            &store,
+            &tx
+        ));
+        render(&mut app);
+        let DetailsViewTop::Comment {
+            index,
+            offset,
+            rows,
+        } = details_top(&app, area)
+        else {
+            panic!("W moved the view off the comment");
+        };
+        let DetailsViewTop::Comment {
+            offset: offset_before,
+            rows: rows_before,
+            ..
+        } = before
+        else {
+            unreachable!()
+        };
+        assert_eq!(index, 1);
+        assert_ne!(rows, rows_before, "the comment rewraps at the new width");
+        assert_eq!(offset, offset_before * rows / rows_before);
+    }
+}
+
+#[test]
+fn capital_w_keeps_a_visible_diff_cursor_on_screen() {
+    let mut app = app_with_long_commented_diff();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 120, 30);
+    let mut terminal =
+        Terminal::new(ratatui::backend::TestBackend::new(120, 30)).expect("test terminal");
+    let paths = test_paths();
+    let mut render = |app: &mut AppState| {
+        terminal
+            .draw(|frame| draw(frame, app, &paths))
+            .expect("draw");
+    };
+    let cursor_row = |app: &AppState| {
+        let inner = details_content_area(app, details_area_for(app, area));
+        let document = build_details_document(app, inner.width);
+        let cursor = document.selected_diff_line.expect("diff cursor");
+        let scroll = usize::from(app.details_scroll);
+        assert!(
+            cursor >= scroll && cursor < scroll + usize::from(inner.height),
+            "the diff cursor is on screen"
+        );
+        cursor - scroll
+    };
+
+    // Widen first, then move the cursor 40 lines down, past the first comment.
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('W')),
+        &config,
+        &store,
+        &tx
+    ));
+    render(&mut app);
+    for _ in 0..40 {
+        handle_key_in_area(
+            &mut app,
+            key(KeyCode::Char('j')),
+            &config,
+            &store,
+            &tx,
+            Some(area),
+        );
+        render(&mut app);
+    }
+    cursor_row(&app);
+
+    // The split rewraps the comment above the cursor onto more rows, which would push the cursor
+    // off the bottom if only the top row were kept.
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('W')),
+        &config,
+        &store,
+        &tx
+    ));
+    render(&mut app);
+    cursor_row(&app);
+}
+
 #[test]
 fn wide_details_takes_list_clicks_and_has_no_splitter() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
