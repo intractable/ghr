@@ -41,7 +41,7 @@ pub(super) fn page_areas(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-/// Whether Details takes the whole body: `W` is on and Details has focus.
+/// Whether Details takes the whole body: `W` is on, Details has focus, and mouse controls are on.
 pub(super) fn details_wide(app: &AppState) -> bool {
     app.details_wide && app.mouse_capture_enabled && app.focus == FocusTarget::Details
 }
