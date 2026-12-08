@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cases 1 and 8: launch into a PR's diff side by side, toggle with w, and fall back to unified in
-# a narrow terminal.
+# Cases 1, 8 and 9: launch into a PR's diff side by side, toggle with w, fall back to unified in
+# a narrow terminal, and get side-by-side back there by widening Details with W.
 set -euo pipefail
 source "$(dirname "$0")/../lib.sh"
 
@@ -47,5 +47,33 @@ e2e_wait "$name" 'diff layout: unified'
 e2e_keys "$name" w
 e2e_wait "$name" 'side-by-side needs 120 columns'
 e2e_snap "$name" 2-toggle
+e2e_stop "$name"
+e2e_pass "$name"
+
+# Case 9: at 200 columns, W widens Details past the minimum and side-by-side returns; Tab to the
+# file list shows the split (unified again), and Tab back widens it again. rex send-key needs
+# shift+w for a capital W.
+name=wide
+home=$(printf '%s' "$CONFIG" | e2e_home "$name")
+e2e_start "$name" "$home" 200 50 "$PR_URL"
+e2e_wait "$name" 'diff loaded'
+e2e_absent "$name" "$PAIRED"
+e2e_keys "$name" shift+w
+e2e_wait "$name" 'details: full width'
+e2e_wait "$name" '\[Wide\] Details'
+e2e_wait "$name" "$PAIRED"
+e2e_snap "$name" 1-wide
+e2e_keys "$name" tab
+e2e_wait "$name" 'files focused'
+e2e_gone "$name" "$PAIRED" 10
+e2e_absent "$name" '\[Wide\]'
+e2e_snap "$name" 2-files
+e2e_keys "$name" tab
+e2e_wait "$name" '\[Wide\] Details'
+e2e_wait "$name" "$PAIRED"
+e2e_keys "$name" shift+w
+e2e_wait "$name" 'details: split'
+e2e_gone "$name" "$PAIRED" 10
+e2e_snap "$name" 3-split
 e2e_stop "$name"
 e2e_pass "$name"
