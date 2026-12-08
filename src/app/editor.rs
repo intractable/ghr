@@ -9,8 +9,8 @@ pub(super) struct EditorText {
 }
 
 /// The text a saved draft replaced. Undo past the start of the history restores `original`, and
-/// redo from there brings back the text that undo replaced. The textarea records no single edit
-/// that turns one text into the other, so each direction is one step here.
+/// redo from there brings back the text that undo replaced. The textarea cannot record that swap
+/// as a single edit, so `EditorText` makes it one step each way.
 #[derive(Debug, Clone)]
 struct RestorePoint {
     original: String,
