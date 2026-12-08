@@ -9139,39 +9139,6 @@ impl AppState {
         }
     }
 
-    /// Keeps only the selected comment expanded, so a comment collapses again once the selection
-    /// moves to another one. Collapsing comments above the selected one would shift it up the
-    /// screen, so the scroll changes by the same number of rows.
-    fn collapse_comments_left_behind(&mut self, inner: Rect) {
-        let selected_key = self
-            .current_item()
-            .zip(self.current_selected_comment())
-            .map(|(item, comment)| {
-                comment_expand_key(&item.id, self.selected_comment_index, comment)
-            });
-        let keep = |key: &String| selected_key.as_ref() == Some(key);
-        if self.expanded_comments.iter().all(keep) {
-            return;
-        }
-        let before = build_details_document(self, inner.width)
-            .comment_region(self.selected_comment_index)
-            .map(|region| region.start_line);
-        self.expanded_comments.retain(keep);
-        let after = build_details_document(self, inner.width);
-        let Some((before, now)) = before.zip(
-            after
-                .comment_region(self.selected_comment_index)
-                .map(|region| region.start_line),
-        ) else {
-            return;
-        };
-        let scroll = (usize::from(self.details_scroll) + now)
-            .saturating_sub(before)
-            .min(usize::from(after.max_scroll(inner.height)));
-        self.details_scroll = scroll.min(usize::from(u16::MAX)) as u16;
-        self.remember_current_conversation_details_position();
-    }
-
     fn start_close_or_reopen_dialog(&mut self) {
         let Some(item) = self.current_item().cloned() else {
             self.status = "nothing selected".to_string();
