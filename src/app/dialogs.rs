@@ -4938,7 +4938,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
             "Ctrl+T in review comments",
             "switch between pending review and posting directly",
         ),
-        help_key_line("Ctrl+Z / Cmd+Z", "undo text edits"),
+        help_key_line(
+            "Ctrl+Z / Cmd+Z",
+            "undo text edits; in a comment edit draft, back to the comment's text",
+        ),
         help_key_line("Ctrl+R / Cmd+Shift+Z", "redo text edits"),
         help_key_line("click editor text", "move cursor to that position"),
         Line::from(""),

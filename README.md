@@ -199,7 +199,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `Alt+B` / `Alt+F` / `Alt+D` in editor dialogs | Jump previous/next word, or delete the next word |
 | `Ctrl+U` / `Ctrl+K` in editor dialogs | Delete to the start or end of the current line |
 | `Ctrl+X` in editor dialogs | Delete the current line |
-| `Ctrl+Z` / `Cmd+Z` in editor dialogs | Undo text edits |
+| `Ctrl+Z` / `Cmd+Z` in editor dialogs | Undo text edits. In a comment edit opened from a saved draft, undo past the draft restores the comment's text, and redo brings the draft back |
 | `Ctrl+R` / `Cmd+Shift+Z` in editor dialogs | Redo text edits |
 | `r` | Refresh the active tab first, then run a full background refresh; on the pull request passed to `ghr <PR>`, refresh only its details |
 | `q` / `Ctrl+C` | Save UI state and quit |

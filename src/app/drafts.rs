@@ -126,9 +126,16 @@ impl AppState {
         self.comment_draft_original_body = default_body;
         self.comment_draft_last_saved_body = body.clone();
         self.comment_draft_last_auto_save_at = Instant::now();
+        // Only an edit has an original worth going back to; for a new comment or reply it is
+        // empty, and undo would clear the draft.
+        let body = if loaded && matches!(mode, CommentDialogMode::Edit { .. }) {
+            EditorText::from_draft(self.comment_draft_original_body.clone(), body)
+        } else {
+            EditorText::from_text(body)
+        };
         self.comment_dialog = Some(CommentDialog {
             mode,
-            body: EditorText::from_text(body),
+            body,
             scroll: 0,
             target: None,
         });
