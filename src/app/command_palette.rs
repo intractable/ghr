@@ -319,6 +319,13 @@ pub(super) fn command_palette_commands(
             PaletteAction::CopyContent,
         ),
         palette_command(
+            "Toggle Wide Details",
+            "W",
+            "General",
+            "Widen Details over the list, or show the list again",
+            palette_key(KeyCode::Char('W')),
+        ),
+        palette_command(
             "Toggle Mouse Text Selection",
             "m",
             "General",

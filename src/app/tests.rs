@@ -22354,6 +22354,121 @@ fn render_marks_only_one_focused_region() {
 }
 
 #[test]
+fn capital_w_widens_details_and_tab_shows_the_list_again() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 100, 30);
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let paths = test_paths();
+    let render = |terminal: &mut Terminal<ratatui::backend::TestBackend>, app: &mut AppState| {
+        terminal
+            .draw(|frame| draw(frame, app, &paths))
+            .expect("draw");
+        buffer_lines(terminal.backend().buffer()).join("\n")
+    };
+
+    app.focus_list();
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('W')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(app.focus, FocusTarget::Details);
+    assert!(details_wide(&app));
+    assert_eq!(details_area_for(&app, area), body_area(area));
+    let rendered = render(&mut terminal, &mut app);
+    assert!(rendered.contains("[Focus] [Wide] Details"));
+    assert!(!rendered.contains("Funding state"), "the list is hidden");
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Tab),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(app.focus, FocusTarget::List);
+    assert!(!details_wide(&app));
+    let rendered = render(&mut terminal, &mut app);
+    assert!(rendered.contains("[Focus] Test"));
+    assert!(!rendered.contains("[Wide]"));
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Tab),
+        &config,
+        &store,
+        &tx
+    ));
+    assert!(details_wide(&app), "returning to Details widens it again");
+
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('W')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(app.focus, FocusTarget::Details);
+    assert!(!details_wide(&app));
+    assert_eq!(app.status, "details: split");
+    assert!(!render(&mut terminal, &mut app).contains("[Wide]"));
+}
+
+#[test]
+fn capital_w_from_the_list_widens_when_the_split_is_showing() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+
+    app.details_wide = true;
+    app.focus_list();
+    assert!(!details_wide(&app));
+    assert!(!handle_key(
+        &mut app,
+        key(KeyCode::Char('W')),
+        &config,
+        &store,
+        &tx
+    ));
+    assert_eq!(app.focus, FocusTarget::Details);
+    assert!(details_wide(&app));
+}
+
+#[test]
+fn wide_details_takes_list_clicks_and_has_no_splitter() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let area = Rect::new(0, 0, 120, 40);
+    let body = body_area(area);
+    let split = body_areas_with_ratio(body, app.list_width_percent)[1].x;
+    app.focus_details();
+    app.details_wide = true;
+
+    let [list, details] = body_panes(&app, body);
+    assert_eq!(list.width, 0);
+    assert_eq!(details, body);
+
+    handle_mouse(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: split,
+            row: body.y + 3,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        },
+        area,
+    );
+    assert!(!app.dragging_split);
+    assert_eq!(app.focus, FocusTarget::Details);
+}
+
+#[test]
 fn search_input_keeps_number_keys_as_query_text() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
     let (tx, _rx) = mpsc::unbounded_channel();
