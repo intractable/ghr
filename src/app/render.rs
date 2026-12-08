@@ -923,7 +923,6 @@ fn draw_details(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {
     }
 
     let inner = details_content_area(app, area);
-    app.collapse_comments_left_behind(inner);
     let mut document = build_details_document(app, inner.width);
     app.keep_details_view_across_width_change(&document, inner);
     // Content and viewport sizes can change without a scroll input.

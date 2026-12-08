@@ -143,7 +143,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `[` / `]` in List | Load previous/next GitHub result page |
 | `PgDown` / `PgUp` or `d` / `u` | Page current list/details movement |
 | `n` / `p` in Details | Focus next/previous check or comment in conversation details, or comments in diff details; `p` moves back toward PR/issue details |
-| `Enter` in Details | Expand or collapse the focused long comment in conversation or diff details; it collapses again when focus moves to another comment |
+| `Enter` in diff Details | Expand or collapse the focused long inline comment |
 | `h` / `l` in diff Details | Page down/up through the file diff; at file edges, jump to the next/previous file |
 | `g` / `G` | Jump to top/bottom in list, details, or diff; in conversation details, top clears comment focus and bottom focuses the last comment |
 | `[` / `]` in diff mode | Switch diff files |
