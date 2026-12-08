@@ -14,6 +14,86 @@ const PENDING_INLINE_COMMENT_MULTIPLE_MARKER: &str = "📝* ";
 const DIFF_TAB_WIDTH: usize = 4;
 const DIFF_SIDE_BY_SIDE_SEPARATOR: &str = " │ ";
 
+/// Names the content at row `line`: the comment it falls in, or else the nearest comment end or
+/// diff line above it, whichever is closer.
+pub(super) fn details_view_top(document: &DetailsDocument, line: usize) -> DetailsViewTop {
+    if let Some(comment) = document
+        .comments
+        .iter()
+        .find(|comment| line >= comment.start_line && line < comment.end_line)
+    {
+        return DetailsViewTop::Comment {
+            index: comment.index,
+            offset: line - comment.start_line,
+            rows: comment.end_line - comment.start_line,
+        };
+    }
+    let after_comment = document
+        .comments
+        .iter()
+        .filter(|comment| comment.end_line <= line)
+        .max_by_key(|comment| comment.end_line)
+        .map(|comment| (comment.end_line, comment.index));
+    let diff_line = document
+        .diff_lines
+        .iter()
+        .filter(|region| region.line <= line)
+        .max_by_key(|region| region.line)
+        .map(|region| (region.line, region.review_index));
+    match (after_comment, diff_line) {
+        (Some((end, index)), Some((start, _))) if end > start => DetailsViewTop::AfterComment {
+            index,
+            offset: line - end,
+        },
+        (_, Some((start, review_index))) => DetailsViewTop::DiffLine {
+            review_index,
+            offset: line - start,
+        },
+        (Some((end, index)), None) => DetailsViewTop::AfterComment {
+            index,
+            offset: line - end,
+        },
+        (None, None) => DetailsViewTop::Line(line),
+    }
+}
+
+/// Finds the row of `top` in a document built at another width. An offset into a comment scales
+/// with the comment's new height, since its text rewraps.
+pub(super) fn details_view_top_line(
+    document: &DetailsDocument,
+    top: DetailsViewTop,
+) -> Option<usize> {
+    let comment = |index| {
+        document
+            .comments
+            .iter()
+            .find(|comment| comment.index == index)
+    };
+    match top {
+        DetailsViewTop::Comment {
+            index,
+            offset,
+            rows,
+        } => comment(index).map(|comment| {
+            let new_rows = comment.end_line - comment.start_line;
+            let scaled = offset * new_rows / rows.max(1);
+            comment.start_line + scaled.min(new_rows.saturating_sub(1))
+        }),
+        DetailsViewTop::AfterComment { index, offset } => {
+            comment(index).map(|comment| comment.end_line + offset)
+        }
+        DetailsViewTop::DiffLine {
+            review_index,
+            offset,
+        } => document
+            .diff_lines
+            .iter()
+            .find(|region| region.review_index == review_index)
+            .map(|region| region.line + offset),
+        DetailsViewTop::Line(line) => Some(line),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DetailsDocument {
     pub(super) lines: Vec<Line<'static>>,

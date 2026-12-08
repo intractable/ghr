@@ -536,7 +536,7 @@ pub(super) fn handle_key_in_area_mut(
             app.toggle_diff_layout(area);
             return false;
         }
-        KeyCode::Char('W') => app.toggle_details_wide(area),
+        KeyCode::Char('W') => app.toggle_details_wide(),
         KeyCode::Char('q') => return true,
         KeyCode::Char('?') => app.show_help_dialog(),
         KeyCode::Char('r') => trigger_refresh(app, config, store, tx),

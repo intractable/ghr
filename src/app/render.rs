@@ -924,8 +924,10 @@ fn draw_details(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {
 
     let inner = details_content_area(app, area);
     let mut document = build_details_document(app, inner.width);
+    app.keep_details_view_across_width_change(&document, inner);
     // Content and viewport sizes can change without a scroll input.
     app.clamp_details_scroll(document.max_scroll(inner.height));
+    app.remember_details_view(&document, inner);
     apply_details_text_selection(app, &mut document);
 
     frame.render_widget(Clear, area);

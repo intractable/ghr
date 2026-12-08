@@ -439,6 +439,42 @@ impl DetailsMode {
     }
 }
 
+/// Where Details was scrolled at its last render, so that a change of width alone (`W`, focus
+/// moving with `W` on, the splitter, a terminal resize) brings the same content back to the top
+/// instead of keeping a row number that now points at other text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DetailsView {
+    item_id: Option<String>,
+    mode: DetailsMode,
+    width: u16,
+    scroll: u16,
+    top: DetailsViewTop,
+    at_bottom: bool,
+    cursor_visible: bool,
+}
+
+/// The content at the top row of Details, named so that it can be found again after rewrapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DetailsViewTop {
+    /// `offset` rows into a comment of `rows` rows.
+    Comment {
+        index: usize,
+        offset: usize,
+        rows: usize,
+    },
+    /// `offset` rows below the end of a comment.
+    AfterComment {
+        index: usize,
+        offset: usize,
+    },
+    /// `offset` rows below the first row of a diff line.
+    DiffLine {
+        review_index: usize,
+        offset: usize,
+    },
+    Line(usize),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupDialog {
     MissingGh,
@@ -1875,6 +1911,7 @@ struct AppState {
     mouse_capture_enabled: bool,
     /// `W` widens Details over the list while Details has focus.
     details_wide: bool,
+    details_view: Option<DetailsView>,
     editor_submit_key: String,
     details_text_drag: Option<DetailsTextDrag>,
     details_text_selection: Option<DetailsTextSelection>,
@@ -3484,6 +3521,7 @@ impl AppState {
             message_dialog: None,
             mouse_capture_enabled: true,
             details_wide: false,
+            details_view: None,
             editor_submit_key: DEFAULT_EDITOR_SUBMIT_KEY.to_string(),
             details_text_drag: None,
             details_text_selection: None,
@@ -5701,7 +5739,8 @@ impl AppState {
 
     /// Widens Details over the list, or restores the split. The width follows focus: moving to
     /// the list shows the split, and returning to Details widens it again until `W` turns it off.
-    fn toggle_details_wide(&mut self, area: Option<Rect>) {
+    /// The scroll position is left alone: the next render keeps the same content at the top.
+    fn toggle_details_wide(&mut self) {
         if details_wide(self) {
             self.details_wide = false;
             self.status = "details: split".to_string();
@@ -5716,11 +5755,63 @@ impl AppState {
             self.details_wide = true;
             self.status = "details: full width; Tab shows the list".to_string();
         }
-        if let Some(area) = area {
-            let details_area = details_area_for(self, area);
-            self.clamp_details_scroll(max_details_scroll(self, details_area));
+    }
+
+    /// Restores the content that was at the top of Details when only the width has changed since
+    /// the last render. A view scrolled to the end stays at the end, and a diff cursor that was on
+    /// screen stays on screen.
+    fn keep_details_view_across_width_change(&mut self, document: &DetailsDocument, inner: Rect) {
+        let Some(view) = &self.details_view else {
+            return;
+        };
+        if view.width == inner.width
+            || view.scroll != self.details_scroll
+            || view.mode != self.details_mode
+            || view.item_id.as_deref() != self.current_item().map(|item| item.id.as_str())
+        {
+            return;
         }
-        self.ensure_selected_diff_line_visible(area);
+        let max_scroll = usize::from(document.max_scroll(inner.height));
+        let Some(top) = (if view.at_bottom {
+            Some(max_scroll)
+        } else {
+            details_view_top_line(document, view.top)
+        }) else {
+            return;
+        };
+        let height = usize::from(inner.height.max(1));
+        let mut scroll = top;
+        if view.cursor_visible
+            && let Some(cursor) = document.selected_diff_line
+        {
+            if cursor < scroll {
+                scroll = cursor;
+            } else if cursor >= scroll + height {
+                scroll = cursor + 1 - height;
+            }
+        }
+        let scroll = scroll.min(max_scroll).min(usize::from(u16::MAX)) as u16;
+        if scroll != self.details_scroll {
+            self.details_scroll = scroll;
+            self.remember_current_conversation_details_position();
+        }
+    }
+
+    fn remember_details_view(&mut self, document: &DetailsDocument, inner: Rect) {
+        let scroll = usize::from(self.details_scroll);
+        let height = usize::from(inner.height.max(1));
+        let max_scroll = document.max_scroll(inner.height);
+        self.details_view = Some(DetailsView {
+            item_id: self.current_item().map(|item| item.id.clone()),
+            mode: self.details_mode,
+            width: inner.width,
+            scroll: self.details_scroll,
+            top: details_view_top(document, scroll),
+            at_bottom: max_scroll > 0 && self.details_scroll >= max_scroll,
+            cursor_visible: document
+                .selected_diff_line
+                .is_some_and(|cursor| cursor >= scroll && cursor < scroll + height),
+        });
     }
 
     fn toggle_mouse_capture(&mut self) {
