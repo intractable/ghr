@@ -9111,8 +9111,8 @@ impl AppState {
         }
     }
 
-    /// Diff documents register a region only for the inline comments they render. Any row of the
-    /// box counts, so a long comment scrolled past its header still qualifies.
+    /// Diff documents have a region only for the inline comments they render. The comment is on
+    /// screen when any row of its box is, including a long comment scrolled past its header.
     fn selected_diff_comment_on_screen(&self, area: Option<Rect>) -> bool {
         if self.details_mode != DetailsMode::Diff || self.current_selected_comment().is_none() {
             return false;
@@ -9129,8 +9129,8 @@ impl AppState {
         region.start_line < top + usize::from(inner.height) && region.end_line > top
     }
 
-    /// Collapsing a comment whose header is above the view would leave it out of sight, so the
-    /// view follows the header.
+    /// Collapsing a comment whose header is above the view would leave the comment off screen, so
+    /// the view scrolls back to the header.
     fn toggle_selected_comment_expanded_in_view(&mut self, area: Option<Rect>) {
         let expanded = self.expanded_comments.len();
         self.toggle_selected_comment_expanded();
@@ -9139,9 +9139,9 @@ impl AppState {
         }
     }
 
-    /// Collapses every expanded comment except the selected one, so a comment expanded for reading
-    /// folds back once the selection moves on. A folding comment can sit above the selected one,
-    /// so the selected comment keeps its row on screen.
+    /// Keeps only the selected comment expanded, so a comment collapses again once the selection
+    /// moves to another one. Collapsing comments above the selected one would shift it up the
+    /// screen, so the scroll changes by the same number of rows.
     fn collapse_comments_left_behind(&mut self, inner: Rect) {
         let selected_key = self
             .current_item()
