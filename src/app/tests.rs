@@ -8471,6 +8471,10 @@ fn conversation_details_n_and_p_focus_comments_and_keep_d_u_as_page_scroll() {
     assert_eq!(app.selected_comment_index, 1);
     let scroll_start = usize::from(app.details_scroll);
     let scroll_end = scroll_start + usize::from(inner.height);
+    let second = build_details_document(&app, inner.width)
+        .comment_region(1)
+        .expect("focused second comment")
+        .clone();
     assert!(
         second.focus_line() >= scroll_start && second.focus_line() < scroll_end,
         "n should scroll the focused comment header into view"
@@ -8486,6 +8490,170 @@ fn conversation_details_n_and_p_focus_comments_and_keep_d_u_as_page_scroll() {
     ));
     assert_eq!(app.selected_comment_index, 1);
     assert!(usize::from(app.details_scroll) >= scroll_start);
+}
+
+fn lines_body(prefix: &str, lines: usize) -> String {
+    (1..=lines)
+        .map(|line| format!("{prefix} line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// A focused comment that fits shows whole; a taller one starts at the top of the view.
+fn assert_focused_comment_revealed(app: &AppState, inner: Rect) {
+    let document = build_details_document(app, inner.width);
+    let region = document
+        .comment_region(app.selected_comment_index)
+        .expect("focused comment region");
+    let top = usize::from(app.details_scroll);
+    let height = usize::from(inner.height);
+    let index = app.selected_comment_index;
+    if region.end_line - region.start_line <= height {
+        assert!(
+            region.start_line >= top && region.end_line <= top + height,
+            "comment {index} at {region:?} should fit in rows {top}..{}",
+            top + height
+        );
+    } else {
+        assert_eq!(
+            top, region.start_line,
+            "comment {index} should start at the top"
+        );
+    }
+}
+
+fn press_in_area(app: &mut AppState, code: KeyCode, area: Rect) {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    assert!(!handle_key_in_area(
+        app,
+        key(code),
+        &config,
+        &store,
+        &tx,
+        Some(area)
+    ));
+}
+
+#[test]
+fn n_and_p_show_the_whole_focused_comment_when_it_fits() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.focus_details();
+    app.clear_selected_comment();
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(
+            [1, 6, 3, 14, 2]
+                .into_iter()
+                .enumerate()
+                .map(|(index, lines)| {
+                    comment("alice", &lines_body(&format!("c{index}"), lines), None)
+                })
+                .collect(),
+        ),
+    );
+    let area = Rect::new(0, 0, 100, 30);
+    let inner = block_inner(details_area_for(&app, area));
+
+    for expected in 0..5 {
+        press_in_area(&mut app, KeyCode::Char('n'), area);
+        assert_eq!(app.selected_comment_index, expected);
+        assert_focused_comment_revealed(&app, inner);
+    }
+    for expected in (0..4).rev() {
+        press_in_area(&mut app, KeyCode::Char('p'), area);
+        assert_eq!(app.selected_comment_index, expected);
+        assert_focused_comment_revealed(&app, inner);
+    }
+}
+
+#[test]
+fn enter_expanding_a_comment_shows_as_much_of_it_as_fits() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    app.focus_details();
+    app.clear_selected_comment();
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            comment("alice", "short", None),
+            comment("bob", &lines_body("long", 45), None),
+            comment("carol", "after", None),
+        ]),
+    );
+    let area = Rect::new(0, 0, 100, 40);
+    let inner = block_inner(details_area_for(&app, area));
+
+    press_in_area(&mut app, KeyCode::Char('n'), area);
+    press_in_area(&mut app, KeyCode::Char('n'), area);
+    assert_eq!(app.selected_comment_index, 1);
+    assert_focused_comment_revealed(&app, inner);
+
+    press_in_area(&mut app, KeyCode::Enter, area);
+    assert_eq!(app.status, "comment expanded");
+    assert_focused_comment_revealed(&app, inner);
+}
+
+#[test]
+fn n_in_diff_shows_the_whole_focused_inline_comment() {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let inline = |author: &str, line: u64, lines: usize| {
+        let mut comment = comment(author, &lines_body(author, lines), None);
+        comment.review = Some(crate::model::ReviewCommentPreview {
+            commit_id: None,
+            original_commit_id: None,
+            thread_id: None,
+            path: "src/lib.rs".to_string(),
+            line: Some(line),
+            original_line: None,
+            start_line: None,
+            original_start_line: None,
+            side: Some("RIGHT".to_string()),
+            start_side: None,
+            diff_hunk: None,
+            is_resolved: false,
+            is_outdated: false,
+        });
+        comment
+    };
+    app.show_diff();
+    app.focus_details();
+    app.clear_selected_comment();
+    app.diffs.insert(
+        "1".to_string(),
+        DiffState::Loaded(
+            parse_pull_request_diff(
+                r#"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+-old1
++new1
+-old2
++new2
+-old3
++new3
+"#,
+            )
+            .expect("parse diff"),
+        ),
+    );
+    app.details.insert(
+        "1".to_string(),
+        DetailState::Loaded(vec![
+            inline("alice", 1, 4),
+            inline("bob", 2, 6),
+            inline("carol", 3, 3),
+        ]),
+    );
+    let area = Rect::new(0, 0, 120, 30);
+    let inner = block_inner(details_area_for(&app, area));
+
+    for expected in 0..3 {
+        press_in_area(&mut app, KeyCode::Char('n'), area);
+        assert_eq!(app.selected_comment_index, expected);
+        assert_focused_comment_revealed(&app, inner);
+    }
 }
 
 #[test]
