@@ -1516,6 +1516,9 @@ pub(super) fn footer_focus_primary_shortcuts(app: &AppState) -> Vec<Span<'static
                     if comment.can_edit() {
                         push_footer_pair(&mut spans, "e", "edit", Color::LightBlue);
                     }
+                    if comment.can_delete_review_comment() {
+                        push_footer_pair(&mut spans, "x", "delete", Color::LightRed);
+                    }
                 }
                 if app.current_selected_comment().is_some_and(is_long_comment) {
                     push_footer_pair(&mut spans, "enter", "expand", Color::Yellow);
