@@ -10725,7 +10725,7 @@ impl AppState {
         );
         self.scroll_comment_dialog_to_cursor();
         self.status = if loaded {
-            "loaded comment edit draft".to_string()
+            "loaded comment edit draft; Ctrl+Z restores the original".to_string()
         } else {
             "editing comment".to_string()
         };
