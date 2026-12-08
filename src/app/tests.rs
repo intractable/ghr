@@ -13439,6 +13439,165 @@ fn long_comments_are_collapsed_until_toggled() {
     );
 }
 
+fn numbered_comment_body(lines: usize, tail: &str) -> String {
+    (1..=lines)
+        .map(|line| {
+            if line == lines {
+                tail.to_string()
+            } else {
+                format!("line {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn inline_review(line: u64) -> crate::model::ReviewCommentPreview {
+    crate::model::ReviewCommentPreview {
+        commit_id: None,
+        original_commit_id: None,
+        thread_id: None,
+        path: "src/lib.rs".to_string(),
+        line: Some(line),
+        original_line: None,
+        start_line: None,
+        original_start_line: None,
+        side: Some("RIGHT".to_string()),
+        start_side: None,
+        diff_hunk: None,
+        is_resolved: false,
+        is_outdated: false,
+    }
+}
+
+fn app_with_long_inline_comments() -> AppState {
+    let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);
+    let mut first = comment("alice", &numbered_comment_body(45, "first tail"), None);
+    first.id = Some(1);
+    first.review = Some(inline_review(1));
+    let mut second = comment("bob", &numbered_comment_body(45, "second tail"), None);
+    second.id = Some(2);
+    second.review = Some(inline_review(2));
+    app.show_diff();
+    app.focus_details();
+    app.diffs.insert(
+        "1".to_string(),
+        DiffState::Loaded(
+            parse_pull_request_diff(
+                r#"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,2 +1,2 @@
+-old1
++new1
+-old2
++new2
+"#,
+            )
+            .expect("parse diff"),
+        ),
+    );
+    app.details
+        .insert("1".to_string(), DetailState::Loaded(vec![first, second]));
+    app
+}
+
+#[test]
+fn enter_in_diff_toggles_the_focused_long_inline_comment() {
+    let mut app = app_with_long_inline_comments();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 120, 36);
+    let text = |app: &AppState| {
+        build_details_document(app, 120)
+            .lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    app.clear_selected_comment();
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Enter),
+        &config,
+        &store,
+        &tx,
+        Some(area),
+    );
+    assert!(app.expanded_comments.is_empty(), "no focused comment");
+
+    app.select_comment(0);
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Enter),
+        &config,
+        &store,
+        &tx,
+        Some(area),
+    );
+    assert_eq!(app.status, "comment expanded");
+    assert!(text(&app).contains("first tail"));
+    assert!(!text(&app).contains("second tail"));
+
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Enter),
+        &config,
+        &store,
+        &tx,
+        Some(area),
+    );
+    assert_eq!(app.status, "comment collapsed");
+    assert!(!text(&app).contains("first tail"));
+}
+
+#[test]
+fn enter_collapses_a_long_comment_scrolled_past_its_header_and_shows_the_header() {
+    let mut app = app_with_long_inline_comments();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let config = Config::default();
+    let store = SnapshotStore::new(std::path::PathBuf::from("/tmp/ghr-test-unused.db"));
+    let area = Rect::new(0, 0, 120, 40);
+    let inner = block_inner(details_area_for(&app, area));
+    let first_region = |app: &AppState| {
+        build_details_document(app, inner.width)
+            .comment_region(0)
+            .expect("first comment region")
+            .clone()
+    };
+
+    app.select_comment(0);
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Enter),
+        &config,
+        &store,
+        &tx,
+        Some(area),
+    );
+    assert_eq!(app.expanded_comments.len(), 1);
+    app.details_scroll = (first_region(&app).start_line + 20) as u16;
+
+    handle_key_in_area(
+        &mut app,
+        key(KeyCode::Enter),
+        &config,
+        &store,
+        &tx,
+        Some(area),
+    );
+    assert!(app.expanded_comments.is_empty());
+    let header = first_region(&app).focus_line();
+    let top = usize::from(app.details_scroll);
+    assert!(
+        (top..top + usize::from(inner.height)).contains(&header),
+        "header line {header} should be on screen from row {top}"
+    );
+}
+
 #[test]
 fn details_comments_show_inline_review_location() {
     let mut app = AppState::new(SectionKind::PullRequests, vec![test_section()]);

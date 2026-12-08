@@ -9111,6 +9111,34 @@ impl AppState {
         }
     }
 
+    /// Diff documents have a region only for the inline comments they render. The comment is on
+    /// screen when any row of its box is, including a long comment scrolled past its header.
+    fn selected_diff_comment_on_screen(&self, area: Option<Rect>) -> bool {
+        if self.details_mode != DetailsMode::Diff || self.current_selected_comment().is_none() {
+            return false;
+        }
+        let Some(area) = area else {
+            return true;
+        };
+        let inner = details_content_area(self, details_area_for(self, area));
+        let document = build_details_document(self, inner.width);
+        let Some(region) = document.comment_region(self.selected_comment_index) else {
+            return false;
+        };
+        let top = usize::from(self.details_scroll);
+        region.start_line < top + usize::from(inner.height) && region.end_line > top
+    }
+
+    /// Collapsing a comment whose header is above the view would leave the comment off screen, so
+    /// the view scrolls back to the header.
+    fn toggle_selected_comment_expanded_in_view(&mut self, area: Option<Rect>) {
+        let expanded = self.expanded_comments.len();
+        self.toggle_selected_comment_expanded();
+        if self.expanded_comments.len() < expanded {
+            self.scroll_selected_comment_into_view(area);
+        }
+    }
+
     fn start_close_or_reopen_dialog(&mut self) {
         let Some(item) = self.current_item().cloned() else {
             self.status = "nothing selected".to_string();

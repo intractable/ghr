@@ -4692,6 +4692,10 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
             "Enter in conversation",
             "open a focused check, or expand/collapse a long focused comment",
         ),
+        help_key_line(
+            "Enter in diff",
+            "expand/collapse a long focused inline comment",
+        ),
         help_key_line("PgDown/PgUp or d/u", "scroll details by page"),
         help_key_line(
             "g / G",

@@ -757,6 +757,12 @@ pub(super) fn handle_key_in_area_mut(
             KeyCode::Enter if app.details_mode == DetailsMode::Conversation => {
                 app.toggle_selected_comment_expanded()
             }
+            KeyCode::Enter
+                if app.details_mode == DetailsMode::Diff
+                    && app.selected_diff_comment_on_screen(area) =>
+            {
+                app.toggle_selected_comment_expanded_in_view(area)
+            }
             KeyCode::Down | KeyCode::Char('j') => app.scroll_details(1, area),
             KeyCode::Up | KeyCode::Char('k') => app.scroll_details(-1, area),
             KeyCode::PageDown | KeyCode::Char('d') => {
