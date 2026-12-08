@@ -9129,12 +9129,12 @@ impl AppState {
         region.start_line < top + usize::from(inner.height) && region.end_line > top
     }
 
-    /// Collapsing a comment whose header is above the view would leave the comment off screen, so
-    /// the view scrolls back to the header.
+    /// Scrolls the comment into view after a toggle, since collapsing a comment whose header is
+    /// above the view would leave the comment off screen.
     fn toggle_selected_comment_expanded_in_view(&mut self, area: Option<Rect>) {
         let expanded = self.expanded_comments.len();
         self.toggle_selected_comment_expanded();
-        if self.expanded_comments.len() < expanded {
+        if self.expanded_comments.len() != expanded {
             self.scroll_selected_comment_into_view(area);
         }
     }
