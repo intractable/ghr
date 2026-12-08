@@ -169,6 +169,7 @@ Press `?` in the TUI for the live shortcut reference. The top-right status shows
 | `z` | Resolve or unresolve the focused inline review thread |
 | `T` | Edit the selected issue or PR title, assignees, labels, and body |
 | `m` | Toggle terminal text selection mode; in diff details, begin a review range |
+| `W` | Widen Details over the list or file list while Details has focus; `Tab` shows the list, and returning to Details widens it again until `W` turns it off |
 | `M` | Open a merge confirmation for the selected PR, defaulting to merge commits |
 | `C` | Open a close or reopen confirmation for the selected issue or PR |
 | `X` | Open a local PR checkout confirmation using ordinary `git` commands |

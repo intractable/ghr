@@ -149,7 +149,7 @@ pub(super) fn mouse_wheel_target(
 
     let page = page_areas(area);
     let body_area = page[2];
-    let body = body_areas_with_ratio(body_area, app.list_width_percent);
+    let body = body_panes(app, body_area);
     let table = body[0];
     let details = body[1];
     if rect_contains(table, mouse.column, mouse.row) {
@@ -536,6 +536,7 @@ pub(super) fn handle_key_in_area_mut(
             app.toggle_diff_layout(area);
             return false;
         }
+        KeyCode::Char('W') => app.toggle_details_wide(area),
         KeyCode::Char('q') => return true,
         KeyCode::Char('?') => app.show_help_dialog(),
         KeyCode::Char('r') => trigger_refresh(app, config, store, tx),
@@ -1187,7 +1188,7 @@ pub(super) fn handle_mouse_with_sync(
 
     let page = page_areas(area);
     let body_area = page[2];
-    let body = body_areas_with_ratio(body_area, app.list_width_percent);
+    let body = body_panes(app, body_area);
     let details_area = body[1];
     let layout = MouseLayout {
         view_tabs: page[0],
@@ -1206,13 +1207,15 @@ pub(super) fn handle_mouse_with_sync(
                 mode = ?app.details_mode,
                 "mouse left click"
             );
-            if splitter_contains(
-                body_area,
-                layout.table,
-                layout.details,
-                mouse.column,
-                mouse.row,
-            ) {
+            if !details_wide(app)
+                && splitter_contains(
+                    body_area,
+                    layout.table,
+                    layout.details,
+                    mouse.column,
+                    mouse.row,
+                )
+            {
                 debug!(
                     column = mouse.column,
                     row = mouse.row,

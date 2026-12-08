@@ -4853,6 +4853,7 @@ pub(super) fn help_dialog_content(command_palette_key: &str) -> Vec<Line<'static
         Line::from(""),
         help_heading("Details"),
         help_key_line("Tab / Shift+Tab", "focus List"),
+        help_key_line("W", "widen Details over the list; Tab shows the list"),
         help_key_line("Tab / Shift+Tab in diff", "focus changed-file list"),
         help_key_line("j/k or Up/Down", "scroll details or select diff line"),
         help_key_line("/", "search loaded comments by keyword"),
