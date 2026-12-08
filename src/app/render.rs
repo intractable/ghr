@@ -923,6 +923,7 @@ fn draw_details(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {
     }
 
     let inner = details_content_area(app, area);
+    app.collapse_comments_left_behind(inner);
     let mut document = build_details_document(app, inner.width);
     app.keep_details_view_across_width_change(&document, inner);
     // Content and viewport sizes can change without a scroll input.
@@ -1516,6 +1517,9 @@ pub(super) fn footer_focus_primary_shortcuts(app: &AppState) -> Vec<Span<'static
                     if comment.can_edit() {
                         push_footer_pair(&mut spans, "e", "edit", Color::LightBlue);
                     }
+                }
+                if app.current_selected_comment().is_some_and(is_long_comment) {
+                    push_footer_pair(&mut spans, "enter", "expand", Color::Yellow);
                 }
                 push_footer_pair(&mut spans, "h/l", "page", Color::Cyan);
                 push_footer_pair(&mut spans, "i", "comments", Color::Yellow);
