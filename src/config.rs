@@ -36,6 +36,22 @@ pub struct Config {
     pub notification_sections: Vec<SearchSection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saved_search_filters: Vec<SavedSearchFilterConfig>,
+    /// What the startup repository changed in `repos` while `save_current_repo` is false;
+    /// `save` writes `repos` without it.
+    #[serde(skip)]
+    unsaved_repo_changes: Vec<UnsavedRepoChange>,
+}
+
+#[derive(Debug, Clone)]
+enum UnsavedRepoChange {
+    Added {
+        repo: String,
+    },
+    Filled {
+        repo: String,
+        local_dir: bool,
+        remote: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,7 +252,12 @@ impl Config {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
-        let content = toml::to_string_pretty(self).context("failed to encode config")?;
+        let content = if self.unsaved_repo_changes.is_empty() {
+            toml::to_string_pretty(self)
+        } else {
+            toml::to_string_pretty(&self.without_unsaved_repo_changes())
+        }
+        .context("failed to encode config")?;
         fs::write(path, content).with_context(|| format!("failed to write {}", path.display()))
     }
 
@@ -282,17 +303,80 @@ impl Config {
         };
         let local_dir = Some(directory.display().to_string());
         let remote = repo_remote_config_value(&candidate.remote);
-        if !self.add_runtime_repo_with_local_dir_and_remote(
-            candidate.repo.clone(),
-            local_dir,
-            remote,
-        ) || !self.defaults.save_current_repo
+        if !self.include_current_repo(candidate.repo.clone(), local_dir, remote)
+            || !self.defaults.save_current_repo
         {
             return (self, None);
         }
 
         let save_result = self.save(path).map(|()| candidate.repo);
         (self, Some(save_result))
+    }
+
+    /// Add the repository ghr runs in, as `add_runtime_repo_with_local_dir_and_remote` does. With
+    /// `save_current_repo` false, the change is recorded so `save` leaves it out.
+    pub fn include_current_repo(
+        &mut self,
+        repo: String,
+        local_dir: Option<String>,
+        remote: Option<String>,
+    ) -> bool {
+        let before = self
+            .repos
+            .iter()
+            .find(|configured| configured.repo.eq_ignore_ascii_case(&repo))
+            .map(|configured| (configured.local_dir.clone(), configured.remote.clone()));
+        if !self.add_runtime_repo_with_local_dir_and_remote(repo.clone(), local_dir, remote) {
+            return false;
+        }
+        if !self.defaults.save_current_repo {
+            let change = match before {
+                None => UnsavedRepoChange::Added { repo },
+                Some((local_dir, remote)) => {
+                    let after = self
+                        .repos
+                        .iter()
+                        .find(|configured| configured.repo.eq_ignore_ascii_case(&repo));
+                    UnsavedRepoChange::Filled {
+                        local_dir: after.is_some_and(|after| after.local_dir != local_dir),
+                        remote: after.is_some_and(|after| after.remote != remote),
+                        repo,
+                    }
+                }
+            };
+            self.unsaved_repo_changes.push(change);
+        }
+        true
+    }
+
+    fn without_unsaved_repo_changes(&self) -> Self {
+        let mut config = self.clone();
+        for change in &self.unsaved_repo_changes {
+            match change {
+                UnsavedRepoChange::Added { repo } => config
+                    .repos
+                    .retain(|configured| !configured.repo.eq_ignore_ascii_case(repo)),
+                UnsavedRepoChange::Filled {
+                    repo,
+                    local_dir,
+                    remote,
+                } => {
+                    if let Some(configured) = config
+                        .repos
+                        .iter_mut()
+                        .find(|configured| configured.repo.eq_ignore_ascii_case(repo))
+                    {
+                        if *local_dir {
+                            configured.local_dir = None;
+                        }
+                        if *remote {
+                            configured.remote = None;
+                        }
+                    }
+                }
+            }
+        }
+        config
     }
 
     #[cfg(test)]
@@ -590,6 +674,7 @@ impl Default for Config {
             ],
             notification_sections: default_notification_sections(),
             saved_search_filters: Vec::new(),
+            unsaved_repo_changes: Vec::new(),
         }
     }
 }
@@ -1020,6 +1105,39 @@ mod tests {
         assert!(save_result.is_none());
         assert_eq!(config.repos[0].repo, "chenyukang/ghr");
         assert!(!config_path.exists());
+
+        // A later save for another reason, such as a theme change, still leaves it out.
+        config.save(&config_path).expect("save config");
+        let saved = Config::load_or_create(&config_path).expect("load saved config");
+        assert!(saved.repos.is_empty());
+        assert_eq!(config.repos[0].repo, "chenyukang/ghr");
+    }
+
+    #[test]
+    fn unsaved_current_repo_does_not_fill_fields_of_a_configured_repo() {
+        let repo_dir = test_git_repo("https://github.com/chenyukang/ghr.git");
+        let config_path = repo_dir.join("configured-config.toml");
+        let mut config = Config::default();
+        config.defaults.save_current_repo = false;
+        config.repos.push(RepoConfig {
+            name: "ghr".to_string(),
+            repo: "chenyukang/ghr".to_string(),
+            remote: None,
+            local_dir: None,
+            show_prs: true,
+            show_issues: true,
+            labels: Vec::new(),
+            pr_labels: Vec::new(),
+            issue_labels: Vec::new(),
+        });
+
+        let (config, _) = config.include_git_repo_at_and_save(&config_path, &repo_dir);
+        assert!(config.repos[0].local_dir.is_some());
+
+        config.save(&config_path).expect("save config");
+        let saved = Config::load_or_create(&config_path).expect("load saved config");
+        assert_eq!(saved.repos.len(), 1);
+        assert_eq!(saved.repos[0].local_dir, None);
     }
 
     #[test]
