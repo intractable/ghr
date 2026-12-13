@@ -520,7 +520,9 @@ impl AppState {
             Some(dialog.directory.display().to_string()),
             repo_remote_config_value(&candidate.remote),
         );
-        if let Err(error) = config.save(&paths.config_path) {
+        if config.defaults.save_current_repo
+            && let Err(error) = config.save(&paths.config_path)
+        {
             *config = previous_config;
             self.current_repo_remote_dialog = Some(dialog);
             self.status = format!("remote selection save failed: {error}");

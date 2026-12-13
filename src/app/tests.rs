@@ -7386,6 +7386,42 @@ fn current_repo_remote_dialog_saves_selected_remote_and_adds_project_tab() {
 }
 
 #[test]
+fn current_repo_remote_dialog_leaves_config_file_when_save_current_repo_is_false() {
+    let paths = unique_test_paths("current-repo-remote-unsaved");
+    let store = SnapshotStore::new(paths.db_path.clone());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let directory = std::env::temp_dir().join(format!(
+        "ghr-current-repo-remote-unsaved-{}",
+        std::process::id()
+    ));
+    let mut config = Config::default();
+    config.defaults.save_current_repo = false;
+    config.save(&paths.config_path).expect("save config");
+    let mut app = AppState::new(SectionKind::PullRequests, configured_sections(&config));
+    app.show_current_repo_remote_dialog(CurrentRepoRemotePrompt {
+        directory,
+        candidates: vec![
+            GitHubRemoteCandidate {
+                remote: "origin".to_string(),
+                repo: "Officeyutong/tentacle".to_string(),
+            },
+            GitHubRemoteCandidate {
+                remote: "upstream".to_string(),
+                repo: "nervosnetwork/tentacle".to_string(),
+            },
+        ],
+    });
+
+    app.handle_current_repo_remote_key(key(KeyCode::Enter), &mut config, &paths, &store, &tx);
+
+    assert!(app.current_repo_remote_dialog.is_none());
+    assert_eq!(config.repos[0].repo, "Officeyutong/tentacle");
+    assert_eq!(app.active_view, "repo:tentacle");
+    let saved = Config::load_or_create(&paths.config_path).expect("load saved config");
+    assert!(saved.repos.is_empty());
+}
+
+#[test]
 fn project_add_uses_custom_title_and_local_dir() {
     let paths = unique_test_paths("project-add-custom");
     let mut config = Config::default();

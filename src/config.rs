@@ -51,6 +51,10 @@ pub struct Defaults {
     pub notification_limit: usize,
     pub refetch_interval_seconds: u64,
     pub include_read_notifications: bool,
+    /// Save the repository ghr starts in to `repos`. When false, the repository still shows for
+    /// that run, and the config file is left alone; for a config shared across machines or
+    /// kept in version control.
+    pub save_current_repo: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -243,7 +247,8 @@ impl Config {
             candidate.repo.clone(),
             local_dir,
             remote,
-        ) {
+        ) || !self.defaults.save_current_repo
+        {
             return (self, None);
         }
 
@@ -644,6 +649,7 @@ impl Default for Defaults {
             notification_limit: 50,
             refetch_interval_seconds: 120,
             include_read_notifications: true,
+            save_current_repo: true,
         }
     }
 }
@@ -957,6 +963,33 @@ mod tests {
             saved.repos[0].local_dir.as_deref(),
             Some(local_dir.as_str())
         );
+    }
+
+    #[test]
+    fn current_git_repo_is_used_but_not_saved_when_save_current_repo_is_false() {
+        let repo_dir = test_git_repo("https://github.com/chenyukang/ghr.git");
+        let config_path = repo_dir.join("unsaved-config.toml");
+        let mut config = Config::default();
+        config.defaults.save_current_repo = false;
+
+        let (config, save_result) = config.include_git_repo_at_and_save(&config_path, &repo_dir);
+
+        assert!(save_result.is_none());
+        assert_eq!(config.repos[0].repo, "chenyukang/ghr");
+        assert!(!config_path.exists());
+    }
+
+    #[test]
+    fn parses_save_current_repo() {
+        let config: Config = toml::from_str(
+            r#"
+            [defaults]
+            save_current_repo = false
+            "#,
+        )
+        .expect("save_current_repo should parse");
+        assert!(!config.defaults.save_current_repo);
+        assert!(Config::default().defaults.save_current_repo);
     }
 
     #[test]
