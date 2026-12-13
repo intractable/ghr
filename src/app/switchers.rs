@@ -515,7 +515,7 @@ impl AppState {
         };
 
         let previous_config = config.clone();
-        config.add_runtime_repo_with_local_dir_and_remote(
+        config.include_current_repo(
             candidate.repo.clone(),
             Some(dialog.directory.display().to_string()),
             repo_remote_config_value(&candidate.remote),
